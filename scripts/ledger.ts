@@ -3991,7 +3991,7 @@ export class DomainLedger {
     if (input.kind === 'candidate-publication') {
       const receipt = input.receiptPayload
       if (!hasOnlyOwnProperties(receipt, new Set([
-        'mutationIntent', 'outcome', 'postRead', 'preRead', 'routeFingerprint'
+        'mutationIntent', 'outcome', 'postRead', 'preRead', 'routeFingerprint', 'supersedes'
       ])) ||
           !['created', 'updated', 'unchanged'].includes(String(receipt.outcome)) ||
           typeof receipt.preRead !== 'string' || typeof receipt.mutationIntent !== 'string' ||
@@ -4050,13 +4050,24 @@ export class DomainLedger {
         candidate.repositoryId === route.head_repository_id &&
         candidate.headOwner === route.head_owner &&
         candidate.headBranch === route.head_branch
-      const preReadMatchesBaseline = baseline.authoritative_absence === 1
+      // A republication round expects the candidate its superseded receipt proved.
+      let anchorAbsent = baseline.authoritative_absence === 1
+      let anchorOid = baseline.head_commit_oid
+      if (Object.hasOwn(receipt, 'supersedes')) {
+        const prior = typeof receipt.supersedes === 'string'
+          ? this.remoteReceipt(input.runId, 'candidate-publication', receipt.supersedes)
+          : undefined
+        if (!prior || prior.candidate_commit_oid === input.candidateCommitOid) return false
+        anchorAbsent = false
+        anchorOid = prior.candidate_commit_oid
+      }
+      const preReadMatchesBaseline = anchorAbsent
         ? hasOnlyOwnProperties(prePayload, new Set([
             'forgeHost', 'headBranch', 'headOwner', 'repositoryId', 'state'
           ])) && prePayload.state === 'absent'
         : hasOnlyOwnProperties(prePayload, new Set([
             'forgeHost', 'headBranch', 'headOwner', 'oid', 'repositoryId'
-          ])) && prePayload.oid === baseline.head_commit_oid
+          ])) && prePayload.oid === anchorOid
       const reconciled = mutationPayload.reconciled === true
       const preReadMatchesCandidate = hasOnlyOwnProperties(prePayload, new Set([
         'forgeHost', 'headBranch', 'headOwner', 'oid', 'repositoryId'
@@ -4067,18 +4078,18 @@ export class DomainLedger {
         (preReadMatchesBaseline || (reconciled && preReadMatchesCandidate)) &&
         receipt.outcome === (reconciled && !preReadMatchesBaseline
           ? 'unchanged'
-          : baseline.authoritative_absence === 1
+          : anchorAbsent
           ? 'created'
-          : baseline.head_commit_oid === input.candidateCommitOid
+          : anchorOid === input.candidateCommitOid
           ? 'unchanged'
           : 'updated') &&
         hasOnlyOwnProperties(payload, new Set([
           'forgeHost', 'headBranch', 'headOwner', 'oid', 'repositoryId'
         ])) && payload.oid === input.candidateCommitOid &&
         hasOnlyOwnProperties(mutationPayload, new Set(['expected', 'reconciled', 'update'])) &&
-        mutationPayload.expected === (baseline.authoritative_absence === 1
+        mutationPayload.expected === (anchorAbsent
           ? 'absent'
-          : baseline.head_commit_oid) &&
+          : anchorOid) &&
         mutationPayload.update === input.candidateCommitOid
     }
     const receipt = input.receiptPayload
@@ -4409,6 +4420,27 @@ export class DomainLedger {
             isHistoricalPrUpgrade = true
           }
         }
+      }
+      // A repaired candidate republishes and rebinds: its receipt supersedes the
+      // newest receipt of the same kind for a different candidate.
+      if (
+        !isHistoricalPrUpgrade &&
+        settlesDisposition &&
+        priorDispositionRow?.disposition === 'satisfied' &&
+        existingDisposition === undefined &&
+        input.supersedesEvidenceSha256 === priorDispositionRow.evidence_sha256
+      ) {
+        const prior = this.#db.prepare(
+          `SELECT candidate_commit_oid, receipt_sha256 FROM remote_receipts
+           WHERE run_id = ? AND kind = ? ORDER BY rowid DESC LIMIT 1`
+        ).get(input.runId, input.receipt.kind) as
+          | { candidate_commit_oid: string; receipt_sha256: string }
+          | undefined
+        isHistoricalPrUpgrade = prior !== undefined &&
+          prior.candidate_commit_oid !== input.receipt.candidateCommitOid &&
+          (input.stageId === 'pr'
+            ? typeof input.receipt.payload.bodySha256 === 'string'
+            : input.receipt.payload.supersedes === prior.receipt_sha256)
       }
       if (settlesDisposition && priorDisposition !== undefined && existingDisposition === undefined && !isHistoricalPrUpgrade) {
         throw new Error(`${input.stageId} is already settled with a different disposition`)

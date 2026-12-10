@@ -3169,7 +3169,12 @@ export async function runPipeline(
           const observed = await options.githubAuthority!.observeRepository(reference);
           return { id: observed.id, nodeId: observed.nodeId };
         };
-        const remoteRound = stage === "pr" && latestEvidenceByStage.has("pr") ? round + 1 : 0;
+        // A repaired candidate rebinds the same PR in a fresh, superseding round.
+        const remoteRound = stage === "pr"
+          ? ledger.listEvidence(runId)
+              .filter((row) => row.stage_id === "pr")
+              .reduce((next, row) => Math.max(next, row.round_index + 1), 0)
+          : 0;
         try {
         if (stage === "push") {
           if (!ledger.publicationBaseline(runId)) {

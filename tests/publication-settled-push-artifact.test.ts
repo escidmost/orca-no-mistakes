@@ -225,3 +225,64 @@ test('settled retry reuses the receipt when the push artifact is intact', async 
     await rm(context.temp, { force: true, recursive: true })
   }
 })
+
+test('a repaired candidate republishes as a superseding push round', async () => {
+  const context = await fixture('republish')
+  try {
+    const first = await context.publish()
+    const prior = context.ledger.listEvidence(context.runId).find((row) => row.stage_id === 'lint')!
+    const repaired = `${OID}3`
+    const artifact = 'lint repair evidence\n'
+    const artifactPath = path.join(context.temp, 'lint-r1.json')
+    await writeFile(artifactPath, artifact)
+    const entry = {
+      artifactSha256: sha256(artifact),
+      baseCommitOid: prior.candidate_commit_oid,
+      candidateCommitOid: repaired,
+      exitCode: 0,
+      round: 1,
+      runId: context.runId,
+      stage: 'lint',
+      summary: 'repaired',
+      workerIdentity: 'lint-worker'
+    }
+    const digest = evidenceSha256(entry)
+    context.ledger.recordEvidence({
+      artifactPath,
+      artifactSha256: entry.artifactSha256,
+      baseCommitOid: entry.baseCommitOid,
+      candidateCommitOid: repaired,
+      evidenceSha256: digest,
+      exitCode: 0,
+      roundIndex: 1,
+      runId: context.runId,
+      stageId: 'lint',
+      summary: entry.summary,
+      workerIdentity: entry.workerIdentity
+    })
+    context.ledger.settleLocalStage({
+      checkpoint: { inputCommitOid: prior.candidate_commit_oid, outputCommitOid: repaired, roundIndex: 1 },
+      evidenceSha256: digest,
+      supersedesEvidenceSha256: prior.evidence_sha256,
+      runId: context.runId,
+      stageId: 'lint'
+    })
+
+    const second = await context.publish()
+    assert.equal(second.candidateCommitOid, repaired)
+    assert.equal(second.outcome, 'updated')
+    const receipt = context.ledger.remoteReceipt(context.runId, 'candidate-publication')!
+    assert.equal(JSON.parse(receipt.receipt_json).supersedes, first.receiptSha256)
+    const pushes = context.ledger.listEvidence(context.runId).filter((row) => row.stage_id === 'push')
+    assert.deepEqual(pushes.map((row) => [row.round_index, row.candidate_commit_oid]), [[0, `${OID}2`], [1, repaired]])
+    assert.equal(
+      context.ledger.stageDispositions(context.runId).find((row) => row.stage_id === 'push')?.evidence_sha256,
+      pushes[1]!.evidence_sha256
+    )
+    const retry = await context.publish()
+    assert.equal(retry.receiptSha256, second.receiptSha256)
+  } finally {
+    context.ledger.close()
+    await rm(context.temp, { force: true, recursive: true })
+  }
+})

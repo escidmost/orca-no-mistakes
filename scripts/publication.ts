@@ -1,4 +1,4 @@
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 
 import type { CommandResult, CommandRunner } from './github.ts'
@@ -431,10 +431,17 @@ export async function publishCandidate(input: PublicationInput): Promise<{
   }
 
   const candidate = terminalCandidate(input.ledger, input.runId, false)
-  const settled = input.ledger.listEvidence(input.runId).find(
-    (row) => row.stage_id === 'push' && row.round_index === 0
-  )
-  if (settled) {
+  // Republication chain: each later round supersedes the newest settled push,
+  // and its lease expects that push's candidate rather than the admission baseline.
+  const settled = input.ledger.listEvidence(input.runId)
+    .filter((row) => row.stage_id === 'push')
+    .reduce<ReturnType<DomainLedger['listEvidence']>[number] | undefined>(
+      (latest, row) => latest && latest.round_index >= row.round_index ? latest : row,
+      undefined
+    )
+  const priorReceipt = input.ledger.remoteReceipt(input.runId, 'candidate-publication')
+  if (settled && (settled.candidate_commit_oid === candidate || !priorReceipt ||
+      priorReceipt.candidate_commit_oid !== settled.candidate_commit_oid)) {
     terminalCandidate(input.ledger, input.runId)
     const receipt = input.ledger.remoteReceipt(input.runId, 'candidate-publication')
     let outcome: 'created' | 'updated' | 'unchanged' | undefined
@@ -449,17 +456,20 @@ export async function publishCandidate(input: PublicationInput): Promise<{
         receipt.candidate_commit_oid !== candidate ||
         settled.exit_code !== 0 ||
         !isAuthoritativeStageEvidence(settled.worker_identity)) {
-      throw new CandidatePublicationError('push round 0 is already settled with different facts')
+      throw new CandidatePublicationError(`push round ${settled.round_index} is already settled with different facts`)
     }
     const settledProblems = inputEvidenceProblems(input.ledger, input.runId, settled)
     if (settledProblems.length > 0) {
       throw new CandidatePublicationError(
-        `settled push round 0 retained evidence is invalid: ${settledProblems.join('; ')}`
+        `settled push round ${settled.round_index} retained evidence is invalid: ${settledProblems.join('; ')}`
       )
     }
     return { candidateCommitOid: candidate, outcome, receiptSha256: receipt.receipt_sha256 }
   }
   terminalCandidate(input.ledger, input.runId)
+  const round = settled ? settled.round_index + 1 : 0
+  const supersedes = settled ? priorReceipt : undefined
+  const artifactPath = round === 0 ? input.artifactPath : join(dirname(input.artifactPath), `push-r${round}.json`)
   const ref = headRef(route.head_branch)
   const subject = `${route.forge_host}/${route.head_repository_id}:${ref}`
   const pre = await readHead(runner, input.destination, ref, run.repo_root, env)
@@ -473,7 +483,9 @@ export async function publishCandidate(input: PublicationInput): Promise<{
     observedAt: preObservedAt
   })
 
-  const baselineExpected = baseline.authoritative_absence === 1 ? null : baseline.head_commit_oid
+  const baselineExpected = supersedes
+    ? supersedes.candidate_commit_oid
+    : baseline.authoritative_absence === 1 ? null : baseline.head_commit_oid
   const reconciled = pre.oid === candidate && pre.oid !== baselineExpected && input.reconcileExactCandidate === true
   if (pre.oid !== baselineExpected && !reconciled) {
     throw new CandidatePublicationError('publication head changed after admission; no mutation attempted')
@@ -577,8 +589,8 @@ export async function publishCandidate(input: PublicationInput): Promise<{
     preRead,
     pushExitCode: pushResult?.code ?? null
   })}\n`
-  await mkdir(dirname(input.artifactPath), { recursive: true })
-  await writeFile(input.artifactPath, artifactBytes)
+  await mkdir(dirname(artifactPath), { recursive: true })
+  await writeFile(artifactPath, artifactBytes)
   const artifactSha256 = sha256(artifactBytes)
   const summary = `Published exact candidate ${candidate} to ${ref} (${outcome})`
   const evidenceDigest = evidenceSha256({
@@ -586,7 +598,7 @@ export async function publishCandidate(input: PublicationInput): Promise<{
     baseCommitOid: candidate,
     candidateCommitOid: candidate,
     exitCode: 0,
-    round: 0,
+    round,
     runId: input.runId,
     stage: 'push',
     summary,
@@ -603,19 +615,19 @@ export async function publishCandidate(input: PublicationInput): Promise<{
     checkpoint: {
       inputCommitOid: candidate,
       outputCommitOid: candidate,
-      roundIndex: 0
+      roundIndex: round
     },
     evidence: {
       runId: input.runId,
       stageId: 'push',
-      roundIndex: 0,
+      roundIndex: round,
       candidateCommitOid: candidate,
       baseCommitOid: candidate,
       workerIdentity: input.workerIdentity,
       exitCode: 0,
       evidenceSha256: evidenceDigest,
       findingsJson: '[]',
-      artifactPath: input.artifactPath,
+      artifactPath,
       artifactSha256,
       summary
     },
@@ -628,9 +640,11 @@ export async function publishCandidate(input: PublicationInput): Promise<{
         outcome,
         postRead,
         preRead,
-        routeFingerprint: route.route_fingerprint
+        routeFingerprint: route.route_fingerprint,
+        ...(supersedes ? { supersedes: supersedes.receipt_sha256 } : {})
       }
-    }
+    },
+    ...(settled ? { supersedesEvidenceSha256: settled.evidence_sha256 } : {})
   })
   return { candidateCommitOid: candidate, outcome, receiptSha256: settlement.receiptSha256 }
 }
