@@ -400,6 +400,22 @@ export class GithubAuthority {
     return uploadGithubMedia({ ...input, token })
   }
 
+  /**
+   * Failed-step log of one GitHub Actions job, read from its check details URL.
+   * Returns null for checks that are not Actions jobs or whose log is unreadable.
+   */
+  async readActionsJobLog(detailsUrl: string): Promise<string | null> {
+    const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(detailsUrl)
+    if (!match) return null
+    // ponytail: the runner buffers the whole log before callers bound it; stream only if job logs outgrow memory.
+    const result = await this.#runner(
+      'gh',
+      ['run', 'view', '--job', match[3]!, '--log-failed', '--repo', `${match[1]}/${match[2]}`],
+      { env: this.#env }
+    )
+    return result.code === 0 ? result.stdout : null
+  }
+
   async observeAuthentication(): Promise<GithubAuthenticationObservation> {
     const user = await this.#restRead('observe-authentication', '/user', ActorSchema)
     return {

@@ -11,6 +11,10 @@ export const CI_TIMEOUT_SUMMARY = 'CI monitoring timed out before PR was merged 
 
 export class CiMonitorError extends Error {}
 
+export function ciCheckFindingId(name: string): string {
+  return `ci-${name.replace(/[^A-Za-z0-9_-]+/g, '-')}`
+}
+
 /** Poll pacing mirrors the Go step: 30s for the first 5 minutes, 60s until 15 minutes, then 2 minutes. */
 export function ciPollIntervalMs(elapsedMs: number): number {
   if (elapsedMs < 5 * 60_000) return 30_000
@@ -26,8 +30,8 @@ export type CiClock = {
 /**
  * Coordinator-owned CI monitor for the exact bound pull request. Resolves with
  * an empty report once the pull request merges (after `settleMerged` upgrades
- * the binding), with ask-user findings when checks fail, a merge conflict is
- * reported, or the idle timeout elapses, and throws when the pull request
+ * the binding), with auto-fix findings for failed checks and ask-user findings
+ * for cancelled checks, a reported merge conflict, or the idle timeout elapses, and throws when the pull request
  * closes unmerged or its facts drift away from the candidate.
  */
 export async function monitorPullRequestChecks(input: {
@@ -86,12 +90,13 @@ export async function monitorPullRequestChecks(input: {
 
     // Mirror the Go step: no verdict while any check is still pending.
     const pending = observed.checks.some((check) => check.bucket === 'pending')
+    // A failed check is repairable; a cancellation is usually infrastructure.
     const findings: Finding[] = observed.checks
       .filter((check) => !pending && (check.bucket === 'fail' || check.bucket === 'cancel'))
       .map((check) => ({
-        action: 'ask-user',
+        action: check.bucket === 'fail' ? 'auto-fix' : 'ask-user',
         description: `${check.name} ${check.bucket === 'cancel' ? 'was cancelled' : 'failed'} (${check.conclusion ?? check.status})${check.url ? `: ${check.url}` : ''}`,
-        id: `ci-${check.name.replace(/[^A-Za-z0-9_-]+/g, '-')}`,
+        id: ciCheckFindingId(check.name),
         severity: 'error'
       }))
     if (!pending && observed.mergeable === 'CONFLICTING') {

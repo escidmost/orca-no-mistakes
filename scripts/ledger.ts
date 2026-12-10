@@ -295,7 +295,9 @@ export function finalContiguousCheckpointByStage(
   const brokenStages = new Set<string>()
 
   for (const checkpoint of checkpoints) {
-    if (!stagePosition.has(checkpoint.stage_id)) continue
+    // A CI repair commits after publication; its checkpoint is custody that
+    // connects the published candidate to the revalidated one, never a chain stage.
+    if (!stagePosition.has(checkpoint.stage_id) && checkpoint.stage_id !== 'ci') continue
 
     if (reachable.has(checkpoint.input_commit_oid)) {
       reachable.add(checkpoint.output_commit_oid)

@@ -46,17 +46,17 @@ function harness(ticks: Array<{ pr: GithubPullRequestObservation; checks?: Githu
   return { log, run, sleeps, settled: () => settled }
 }
 
-test('ci monitor reports failing checks as ask-user findings and resumes to merge on the next run', async () => {
+test('ci monitor reports failed checks as auto-fix findings and resumes to merge on the next run', async () => {
   const h = harness([
     { pr: pullRequest('OPEN'), checks: checks([check('unit', 'pending'), check('lint', 'fail')], { mergeable: 'CONFLICTING' }) },
-    { pr: pullRequest('OPEN'), checks: checks([check('unit', 'pass'), check('lint', 'fail')]) },
+    { pr: pullRequest('OPEN'), checks: checks([check('unit', 'cancel'), check('lint', 'fail')]) },
     { pr: pullRequest('MERGED') }
   ])
   const report = await h.run()
   assert.deepEqual(h.sleeps, [30_000], 'a failure beside a pending check is not a verdict yet')
   assert.equal(h.log[0], CHECKS_RUNNING_MSG)
   assert.equal(report.summary, 'CI failures detected on pull request #7')
-  assert.deepEqual(report.findings.map((f) => [f.id, f.action, f.severity]), [['ci-lint', 'ask-user', 'error']])
+  assert.deepEqual(report.findings.map((f) => [f.id, f.action, f.severity]), [['ci-unit', 'ask-user', 'error'], ['ci-lint', 'auto-fix', 'error']])
   assert.equal(h.settled(), 0)
   const resumed = await h.run()
   assert.deepEqual(resumed.findings, [])
