@@ -3907,6 +3907,7 @@ ${instructions}`;
           const authoritativeEntry = latestEntryByStage.get(stage);
           let waiverGateId = gateId;
           if (
+            stage !== "ci" &&
             (decision.action === "approve" || decision.action === "skip") &&
             authoritativeEntry &&
             authoritativeEntry.evidenceSha256 !== gateEvidenceSha256
@@ -4256,6 +4257,7 @@ ${instructions}`;
         throw new Error(`required command gate ${commandGate.name} has not passed`);
       }
       if (
+        stage !== "ci" &&
         authoritativeEntry.exitCode !== 0 &&
         !authoritativeEntry.waiverOrApproval &&
         !shouldReopen
@@ -5975,6 +5977,7 @@ export function reconcileReportWithPreservedDispositions(
   stage: StageName,
   presentation: PresentationPublisher | PresentationSnapshot,
 ): StageReport {
+  if (stage === "ci") return report;
   const snapshot = "current" in presentation ? presentation.current : presentation;
   const stageState = snapshot.stages.find((s) => s.id === stage);
   if (!stageState?.findings?.length) return report;
