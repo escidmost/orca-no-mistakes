@@ -51,7 +51,7 @@ Useful options:
 ```text
 --base <branch>          select the run's base branch
 --head <sha>             refuse to run unless HEAD matches
---notify <handle>        send decisions and outcomes to an Orca terminal
+--notify <handle>        send decisions and outcomes to an Orca terminal or chat session
 --reviewer-model <model>
 --fixer-model <model> --fixer-effort <level>
 --max-fix-rounds <count>
