@@ -11407,7 +11407,7 @@ export class GitShell implements GitOperations {
     const protectedInlineTests: string[] = [];
     const protectedPolicy: string[] = [];
     const validationEntrypoints: string[] = [];
-    const stripLeadingDots = (value: string): string => value.replace(/(^|\/)\./g, "$1");
+    const stripLeadingDots = (value: string): string => value.replace(/(^|\/)\.+/g, "$1");
     const configuredProtected = changedPaths.filter((filePath) =>
       protectedPaths.some((pattern) =>
         path.posix.matchesGlob(filePath, pattern) ||
