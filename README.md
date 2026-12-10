@@ -105,7 +105,7 @@ Worker finding gates offer `approve`, `fix`, `skip`, or `stop`. A targeted `fix 
 
 Other gates have narrower choices:
 
-- CI: `fix` repairs selected failed checks or review-bot comments, or resumes monitoring after external action; `approve` dismisses the findings and keeps monitoring; `stop` ends the run.
+- CI: `fix` repairs selected failed checks or review-bot comments, or resumes monitoring after external action; `approve` keeps monitoring and dismisses review-bot comments, but failed checks are reported again until they pass (rerun the check before approving); `stop` ends the run.
 - Required command failure or rebase conflict: `fix` or `stop`.
 - Resumable failure: `resume` or `stop`.
 - Worker question: `reply: <your answer>` or `stop`.
