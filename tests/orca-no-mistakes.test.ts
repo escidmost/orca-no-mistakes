@@ -24,6 +24,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import {
+  callerNotifyHandle,
   CliOrca,
   DomainLedger,
   FixerPolicyViolationError,
@@ -7489,6 +7490,30 @@ if (args[1] === 'run-create') {
     );
   } finally {
     await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("callerNotifyHandle prefers the terminal, then the native chat session", () => {
+  const saved = {
+    term: process.env.ORCA_TERMINAL_HANDLE,
+    session: process.env.ORCA_AGENT_SESSION_ID,
+  };
+  try {
+    delete process.env.ORCA_TERMINAL_HANDLE;
+    delete process.env.ORCA_AGENT_SESSION_ID;
+    assert.equal(callerNotifyHandle(), undefined);
+    process.env.ORCA_AGENT_SESSION_ID = "chat-1";
+    assert.equal(callerNotifyHandle(), "orca_session_id:chat-1");
+    process.env.ORCA_TERMINAL_HANDLE = "term-1";
+    assert.equal(callerNotifyHandle(), "term-1");
+  } finally {
+    for (const [key, value] of [
+      ["ORCA_TERMINAL_HANDLE", saved.term],
+      ["ORCA_AGENT_SESSION_ID", saved.session],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 

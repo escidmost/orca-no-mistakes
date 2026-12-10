@@ -7610,6 +7610,20 @@ function resolveOrcaCommand(override?: string): string {
   );
 }
 
+/**
+ * Orca handle that addresses the process's own operator: its terminal, or for
+ * native Orca chat sessions (no terminal), orca_session_id:<id>, which is also
+ * the from_handle their replies carry.
+ */
+export function callerNotifyHandle(): string | undefined {
+  return (
+    process.env.ORCA_TERMINAL_HANDLE ??
+    (process.env.ORCA_AGENT_SESSION_ID
+      ? `orca_session_id:${process.env.ORCA_AGENT_SESSION_ID}`
+      : undefined)
+  );
+}
+
 export class CliOrca implements OrcaOperations {
   readonly #acpxCommand: string;
   readonly #acpxEnvironment?: NodeJS.ProcessEnv;
@@ -7723,10 +7737,7 @@ export class CliOrca implements OrcaOperations {
     priority: "high" | "normal",
     type: "question" | "status",
   ): Promise<void> {
-    if (
-      !this.#notifyHandle ||
-      this.#notifyHandle === process.env.ORCA_TERMINAL_HANDLE
-    ) {
+    if (!this.#notifyHandle || this.#notifyHandle === callerNotifyHandle()) {
       return;
     }
     const failures: string[] = [];
@@ -12630,14 +12641,7 @@ async function launchDetachedRun(
     userGlobalConfig.worktree_roots,
   );
   const existingRunId = stringFlag(flags, "run-id");
-  // Native Orca chat sessions have no terminal handle; Orca mail addresses
-  // them, and their replies arrive from, orca_session_id:<id>.
-  const notifyHandle =
-    stringFlag(flags, "notify") ??
-    process.env.ORCA_TERMINAL_HANDLE ??
-    (process.env.ORCA_AGENT_SESSION_ID
-      ? `orca_session_id:${process.env.ORCA_AGENT_SESSION_ID}`
-      : undefined);
+  const notifyHandle = stringFlag(flags, "notify") ?? callerNotifyHandle();
   if (notifyHandle !== undefined) abortReap.notifyHandle = notifyHandle;
   else delete abortReap.notifyHandle;
   let configuredOrca: CliOrca | undefined;
@@ -13689,10 +13693,7 @@ async function deliverPendingOutcome(
     }
   }
   try {
-    if (
-      process.env.ORCA_TERMINAL_HANDLE &&
-      marker.notifyHandle === process.env.ORCA_TERMINAL_HANDLE
-    ) {
+    if (marker.notifyHandle === callerNotifyHandle()) {
       console.error(summary);
     } else {
       await new CliOrca({
@@ -14920,6 +14921,10 @@ function settleStrandedCancellation(
 }
 
 function isConsumerFenced(error: unknown): boolean {
+  return hasOrcaErrorCode(error, "consumer_fenced");
+}
+
+function hasOrcaErrorCode(error: unknown, code: string): boolean {
   if (!error) return false;
   if (typeof error === "object") {
     const candidate = error as {
@@ -14927,8 +14932,8 @@ function isConsumerFenced(error: unknown): boolean {
       error?: { code?: unknown };
     };
     if (
-      candidate.error?.code === "consumer_fenced" ||
-      candidate.code === "consumer_fenced"
+      candidate.error?.code === code ||
+      candidate.code === code
     ) {
       return true;
     }
@@ -14965,8 +14970,8 @@ function isConsumerFenced(error: unknown): boolean {
         error?: { code?: unknown };
       };
       if (
-        payload.error?.code === "consumer_fenced" ||
-        payload.code === "consumer_fenced"
+        payload.error?.code === code ||
+        payload.code === code
       ) {
         return true;
       }
@@ -15489,7 +15494,11 @@ async function reapStrandedGates(
                 runId: orchestrationRunId,
               }).failRun("Coordinator terminated before cleanup completed");
             } catch (error) {
-              if (!isConsumerFenced(error)) {
+              // A run Orca no longer has needs no settling.
+              if (
+                !isConsumerFenced(error) &&
+                !hasOrcaErrorCode(error, "run_not_found")
+              ) {
                 retained += 1;
                 console.error(
                   `no-mistakes: retained gate workspace ${gate.path}; its Orca run could not be settled: ${String(error)}`,
@@ -15787,7 +15796,11 @@ async function reapStrandedGates(
               runId: orchestrationRunId,
             }).failRun("Coordinator terminated before cleanup completed");
           } catch (error) {
-            if (!isConsumerFenced(error)) {
+            // A run Orca no longer has needs no settling.
+            if (
+              !isConsumerFenced(error) &&
+              !hasOrcaErrorCode(error, "run_not_found")
+            ) {
               retained += 1;
               console.error(
                 `no-mistakes: retained gate workspace ${gate.path}; its Orca run could not be settled: ${String(error)}`,
