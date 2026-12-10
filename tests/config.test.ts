@@ -175,6 +175,19 @@ test('fails closed on unknown keys in auto_fix configuration', () => {
   )
 })
 
+test('protected_paths resolve only from trusted-base repository config', () => {
+  assert.deepEqual(resolvePipelineConfig({}).protected_paths, [])
+  assert.deepEqual(
+    resolvePipelineConfig({ userGlobalConfig: { protected_paths: ['AGENTS.md'] } }).protected_paths,
+    []
+  )
+  assert.deepEqual(
+    resolvePipelineConfig({ repoGlobalConfig: { protected_paths: ['AGENTS.md', '**/*.lock'] } }).protected_paths,
+    ['AGENTS.md', '**/*.lock']
+  )
+  assert.throws(() => parseConfig({ protected_paths: [''] }))
+})
+
 test('guardrails resolves only from trusted-base top-level auto_fix', () => {
   // Content heuristics are advisory unless trusted repository policy opts in.
   assert.equal(resolveRoleConfig('test', 'fixer').auto_fix.guardrails, 'advisory')

@@ -344,6 +344,7 @@ export interface GitOperations {
     expectedHead: string,
     expectedSourceHead: string,
     guardrails?: GuardrailMode,
+    protectedPaths?: readonly string[],
   ): Promise<FixerChangesVerdict | void>;
   head(): Promise<string>;
   /** Diff between the resolved trusted base and the captured HEAD snapshot
@@ -3966,6 +3967,7 @@ export async function runPipeline(
                 path.join(artifactsDir, `fixer-${stage}-${round}.json`),
                 fixerRoles,
                 guardrailMode,
+                pipelineConfig.protected_paths,
                 orca,
                 git,
                 fixerSession,
@@ -3973,7 +3975,7 @@ export async function runPipeline(
                 fence,
                 async (candidate, worktree, violations) => {
                   const recoveryOptions = ["approve", "fix", "stop"];
-                  const question = `[guardrails: strict] Fixer candidate ${candidate} is retained at ${worktree}. Content warnings: ${JSON.stringify(violations)}. Approve applies this exact candidate and reruns review; fix rejects it and returns to the findings gate for retry; stop ends the run. Approval does not waive reviewer findings.`;
+                  const question = `[guardrails: ${guardrailMode}] Fixer candidate ${candidate} is retained at ${worktree}. Content warnings: ${JSON.stringify(violations)}. Approve applies this exact candidate and reruns review; fix rejects it and returns to the findings gate for retry; stop ends the run. Approval does not waive reviewer findings.`;
                   const opened = (gateId: string) => {
                     ledger.openGateAudit({
                       evidenceSha256: latestControlEntryByStage.get(stage)!.evidenceSha256,
@@ -5576,6 +5578,7 @@ async function releaseFixerWorker(
  * @param stage - The pipeline stage being fixed
  * @param findings - Findings the fixer must resolve
  * @param guardrails - Policy for handling protected validation changes
+ * @param protectedPaths - Trusted-base globs a fixer commit must not touch
  * @param retainedSession - An optional worker session to reuse
  * @returns Repository heads before and after the fix, the resolved agent, any guardrail violations, and optional fallback or retained-session details
  */
@@ -5591,6 +5594,7 @@ async function runFixer(
   reportPath: string,
   role: ResolvedRoleConfig,
   guardrails: GuardrailMode,
+  protectedPaths: readonly string[],
   orca: OrcaOperations,
   git: GitOperations,
   retainedSession: FixerSession | undefined,
@@ -5748,7 +5752,7 @@ async function runFixer(
       let verdict: FixerChangesVerdict | void;
       let recovered = false;
       try {
-        verdict = await git.assertFixerChangesAllowed(worktreePath, before, workerHead, guardrails);
+        verdict = await git.assertFixerChangesAllowed(worktreePath, before, workerHead, guardrails, protectedPaths);
       } catch (error) {
         if (!(error instanceof FixerPolicyViolationError) || !error.contentViolations?.length) {
           throw error;
@@ -11342,6 +11346,7 @@ export class GitShell implements GitOperations {
     expectedHead: string,
     sourceHead: string,
     guardrails: GuardrailMode = "strict",
+    protectedPaths: readonly string[] = [],
   ): Promise<FixerChangesVerdict> {
     const changed = await this.#git(
       [
@@ -11382,6 +11387,9 @@ export class GitShell implements GitOperations {
     const protectedInlineTests: string[] = [];
     const protectedPolicy: string[] = [];
     const validationEntrypoints: string[] = [];
+    const configuredProtected = changedPaths.filter((filePath) =>
+      protectedPaths.some((pattern) => path.posix.matchesGlob(filePath, pattern)),
+    );
     for (const filePath of changedPaths) {
       if (isProtectedValidationPolicyPath(filePath)) {
         protectedPolicy.push(filePath);
@@ -11435,7 +11443,14 @@ export class GitShell implements GitOperations {
         `unexplained-policy-relaxation: fixer modified protected validation policy files: ${protectedPolicy.sort().join(", ")}`,
       );
     }
-    if (guardrails === "strict" && violations.length > 0) {
+    if (configuredProtected.length > 0) {
+      violations.push(
+        `fixer modified configured protected_paths: ${configuredProtected.sort().join(", ")}`,
+      );
+    }
+    // Configured protected_paths are an explicit opt-in, so they reject in
+    // every guardrail mode and route to the human recovery gate.
+    if ((guardrails === "strict" || configuredProtected.length > 0) && violations.length > 0) {
       throw new FixerPolicyViolationError(violations.join("; "), violations);
     }
     return { changed: changedPaths.length > 0, guardrailViolations: violations };

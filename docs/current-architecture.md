@@ -155,6 +155,18 @@ The extracted configuration supplies per-stage and per-role agent selection and 
 
 Media-publication settings are the documented exception to the scalar array replacement rule in [ADR-0011](adr/0011-hierarchical-configuration-and-precedence.md). `media_publication.enabled` uses repository-over-user precedence and defaults to `false`, while `media_publication.approved_sha256` is the deduplicated union of the user-global and trusted-repository approval lists; an empty repository approval list therefore does not revoke a user-global digest approval. Because `no_ci` and media approvals are trusted only from the base ref, either local-policy bypass strips the repository configuration's entire `media_publication` section and forces `ci.no_ci` back to `false`, leaving user-global approvals as the only ones still in effect.
 
+### Protected paths
+
+`protected_paths` is an optional list of repository-relative globs (Node `path.matchesGlob` syntax, for example `AGENTS.md`, `**/package-lock.json`, or `generated/**`) that fixer commits must not touch. It extends the built-in validation-policy set and is read only from the trusted-base repository config: user-global config cannot set it, and the resolved list is part of the effective policy hash. Unlike content heuristics, a configured match is rejected in both guardrail modes. The coordinator anchors the candidate at `refs/no-mistakes/recover/<run-id>-fixer-<stage>-<round>`, keeps the worker worktree, and opens the guardrail recovery gate with a `fixer modified configured protected_paths: <paths>` warning.
+
+To resolve a refusal, inspect the candidate (`git show refs/no-mistakes/recover/<run-id>-fixer-<stage>-<round>`), then choose one:
+
+- `approve` applies that exact candidate when the protected edit is intended, then reruns review.
+- `fix` discards the candidate and returns to the findings gate. Retry with guidance that keeps the fixer away from the protected path, or `approve`/`skip` the finding if it can only be fixed there.
+- `stop` ends the run. Edit the protected file by hand, or change `protected_paths` on the base branch, then start a new run.
+
+If the recovery gate is declined or unavailable, the stage blocks with the usual `fixer-policy-violation` finding and the commit stays on its recovery ref.
+
 ## Findings and gates
 
 ### Repository command gates

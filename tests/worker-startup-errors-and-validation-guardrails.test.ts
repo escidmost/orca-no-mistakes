@@ -156,6 +156,51 @@ test("advisory guardrail mode reports protected changes without rejecting custod
   }
 });
 
+test("configured protected_paths reject fixer commits even in advisory mode", async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), "orca-protected-paths-"));
+  const repo = path.join(temp, "repo");
+  const worker = path.join(temp, "worker");
+  try {
+    await mkdir(path.join(repo, "docs"), { recursive: true });
+    git(repo, "init", "-b", "feature");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test User");
+    git(repo, "config", "core.hooksPath", "/dev/null");
+    await writeFile(path.join(repo, "AGENTS.md"), "rules\n");
+    await writeFile(path.join(repo, "docs", "guide.md"), "guide\n");
+    await writeFile(path.join(repo, "app.ts"), "export const a = 1\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "base");
+    const expectedHead = git(repo, "rev-parse", "HEAD");
+    git(repo, "worktree", "add", "--detach", worker, expectedHead);
+    const shell = new GitShell({ repo });
+    const commit = async (file: string, body: string): Promise<string> => {
+      await writeFile(path.join(worker, file), body);
+      git(worker, "commit", "-am", `edit ${file}`);
+      return git(worker, "rev-parse", "HEAD");
+    };
+
+    const appHead = await commit("app.ts", "export const a = 2\n");
+    assert.deepEqual(
+      await shell.assertFixerChangesAllowed(worker, expectedHead, appHead, "advisory", ["AGENTS.md", "docs/**"]),
+      { changed: true, guardrailViolations: [] },
+    );
+
+    const guardedHead = await commit("docs/guide.md", "rewritten\n");
+    await assert.rejects(
+      shell.assertFixerChangesAllowed(worker, appHead, guardedHead, "advisory", ["AGENTS.md", "docs/**"]),
+      (error: Error & { contentViolations?: string[] }) => {
+        assert.deepEqual(error.contentViolations, [
+          "fixer modified configured protected_paths: docs/guide.md",
+        ]);
+        return true;
+      },
+    );
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test("advisory guardrail mode still rejects fixer history rewrites", async () => {
   const temp = await mkdtemp(path.join(tmpdir(), "orca-advisory-rewrite-"));
   const repo = path.join(temp, "repo");
