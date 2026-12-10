@@ -7492,6 +7492,51 @@ if (args[1] === 'run-create') {
   }
 });
 
+test("CliOrca mails a chat-session notify target without typing into a terminal", async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), "orca-gate-chat-"));
+  const fakeOrca = path.join(temp, "orca");
+  const callsPath = path.join(temp, "calls.jsonl");
+  try {
+    await writeFile(
+      fakeOrca,
+      `#!/usr/bin/env node
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + '\\n')
+if (args[1] === 'run-create') {
+  console.log(JSON.stringify({ result: { run: { id: 'gate-run' } } }))
+} else if (args[1] === 'gate-create') {
+  console.log(JSON.stringify({ result: { gate: { id: 'gate-review' } } }))
+} else {
+  console.log(JSON.stringify({ result: { ok: true } }))
+}
+`,
+    );
+    await chmod(fakeOrca, 0o755);
+    const orca = new CliOrca({
+      command: fakeOrca,
+      cwd: temp,
+      notifyHandle: "orca_session_id:chat-1",
+    });
+    await orca.createRun("gate notification to chat");
+    await orca.createGate("task-review", "Choose a review action.");
+    const calls = (await readFile(callsPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    assert.ok(
+      calls.some(
+        (args) =>
+          args[1] === "send" &&
+          args[args.indexOf("--to") + 1] === "orca_session_id:chat-1",
+      ),
+    );
+    assert.equal(calls.some((args) => args[0] === "terminal"), false);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test("runPipeline extracts the trusted base policy and binds it into run evidence", async () => {
   const git = new FakeGit();
   git.baseFiles.set(

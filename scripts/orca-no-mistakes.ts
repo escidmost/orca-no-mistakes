@@ -7750,24 +7750,28 @@ export class CliOrca implements OrcaOperations {
         `could not notify terminal ${this.#notifyHandle}: ${String(error)}`,
       );
     });
-    await this.#json([
-      "terminal",
-      "send",
-      "--terminal",
-      this.#notifyHandle,
-      "--text",
-      prompt,
-      "--enter",
-      "--json",
-    ]).catch((error) => {
-      failures.push(
-        `could not wake terminal ${this.#notifyHandle}: ${String(error)}`,
-      );
-    });
+    // Only terminals can be woken by typing; chat sessions get the mail alone.
+    const wakeable = !this.#notifyHandle.startsWith("orca_session_id:");
+    if (wakeable) {
+      await this.#json([
+        "terminal",
+        "send",
+        "--terminal",
+        this.#notifyHandle,
+        "--text",
+        prompt,
+        "--enter",
+        "--json",
+      ]).catch((error) => {
+        failures.push(
+          `could not wake terminal ${this.#notifyHandle}: ${String(error)}`,
+        );
+      });
+    }
     if (failures.length > 0) {
       console.error(`warning: ${failures.join("; ")}`);
     }
-    if (failures.length === 2) {
+    if (failures.length === (wakeable ? 2 : 1)) {
       throw new Error(
         `${subject} notification could not be delivered to ${this.#notifyHandle} over any transport`,
       );
@@ -12626,8 +12630,14 @@ async function launchDetachedRun(
     userGlobalConfig.worktree_roots,
   );
   const existingRunId = stringFlag(flags, "run-id");
+  // Native Orca chat sessions have no terminal handle; Orca mail addresses
+  // them, and their replies arrive from, orca_session_id:<id>.
   const notifyHandle =
-    stringFlag(flags, "notify") ?? process.env.ORCA_TERMINAL_HANDLE;
+    stringFlag(flags, "notify") ??
+    process.env.ORCA_TERMINAL_HANDLE ??
+    (process.env.ORCA_AGENT_SESSION_ID
+      ? `orca_session_id:${process.env.ORCA_AGENT_SESSION_ID}`
+      : undefined);
   if (notifyHandle !== undefined) abortReap.notifyHandle = notifyHandle;
   else delete abortReap.notifyHandle;
   let configuredOrca: CliOrca | undefined;
