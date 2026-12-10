@@ -19,7 +19,7 @@ The target pipeline separates deterministic GitHub and Git object proof from adv
 
 ## Status update (2026-09-06)
 
-[ADR-0016](0016-ci-stage-monitoring-and-merge-settlement.md) implements CI monitoring as a ninth `ci` stage that polls the exact candidate's check rollup and merge state; check-set completeness, guarded merge, and delivered-tree proof remain planned.
+[ADR-0016](0016-ci-stage-monitoring-and-merge-settlement.md) implements CI monitoring as a ninth `ci` stage that polls the exact candidate's check rollup and merge state, and [ADR-0017](0017-ci-repair-and-candidate-republication.md) repairs and republishes failing checks; check-set completeness, guarded merge, and delivered-tree proof remain planned.
 
 ## Consequences
 

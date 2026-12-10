@@ -10,7 +10,7 @@ The pipeline owns the pull request's title and body, notifies the originating se
 
 The [workflow guide](docs/workflows/README.md) includes interactive pipeline and recovery diagrams, plus a walkthrough of finding decisions and repairs.
 
-CI monitoring reports failures for human action; it does not repair or merge the pull request. Completion records the observed merge, but does not prove required-check completeness or delivered-tree integrity. The stronger target `Passed` guarantee is defined in the [ADRs](docs/adr/).
+CI monitoring repairs failing checks through the findings loop: the fixer commits a repair, the run revalidates it from `review` onward, republishes the new candidate, and resumes monitoring. Cancellations, merge conflicts, and timeouts go to a human gate. The pipeline never merges the pull request. Completion records the observed merge, but does not prove required-check completeness or delivered-tree integrity. The stronger target `Passed` guarantee is defined in the [ADRs](docs/adr/).
 
 ## Install
 
@@ -105,7 +105,7 @@ Worker finding gates offer `approve`, `fix`, `skip`, or `stop`. A targeted `fix 
 
 Other gates have narrower choices:
 
-- CI: `fix` resumes monitoring after external action; `stop` ends the run.
+- CI: `fix` repairs selected failed checks or review-bot comments, or resumes monitoring after external action; `approve` dismisses the findings and keeps monitoring; `stop` ends the run.
 - Required command failure or rebase conflict: `fix` or `stop`.
 - Resumable failure: `resume` or `stop`.
 - Worker question: `reply: <your answer>` or `stop`.

@@ -46,7 +46,7 @@ The [acceptance runbook](../acceptance.md) defines the local matrix, live fixtur
 
 ## Status update (2026-09-06)
 
-[ADR-0016](0016-ci-stage-monitoring-and-merge-settlement.md) adds CI monitoring and merge settlement as a ninth `ci` stage, moving the merge wait out of `pr`; delivery proof (delivered-tree verification, CI auto-fix re-publication) still belongs to the third roadmap milestone.
+[ADR-0016](0016-ci-stage-monitoring-and-merge-settlement.md) adds CI monitoring and merge settlement as a ninth `ci` stage, moving the merge wait out of `pr`; delivered-tree verification still belongs to the third roadmap milestone. [ADR-0017](0017-ci-repair-and-candidate-republication.md) adds CI auto-fix with candidate republication.
 
 ## Consequences
 
