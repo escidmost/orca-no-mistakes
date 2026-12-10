@@ -130,7 +130,10 @@ export const OrcaNoMistakesConfigSchema = z.strictObject({
   evaluation: z.strictObject({ capture_on_completion: z.boolean().optional() }).optional(),
   agent_args_override: AgentArgsOverrideSchema.optional(),
   intent: z.string().optional(),
-  protected_paths: z.array(z.string().min(1)).optional(),
+  protected_paths: z.array(z.string().min(1).refine(
+    (pattern) => !pattern.startsWith('./') && !pattern.startsWith('/') && !pattern.endsWith('/') && !pattern.includes('\\'),
+    'protected_paths must be repository-relative globs without ./ or / prefixes, trailing /, or backslashes'
+  )).optional(),
   test_runbook: z.string().optional(),
   worktree_roots: z.record(z.string(), z.string()).superRefine((roots, context) => {
     for (const [checkout, root] of Object.entries(roots)) {
@@ -568,6 +571,8 @@ auto_fix:
 # ------------------------------------------------------------------------------
 # Repository-relative glob patterns (Node path.matchesGlob syntax) that fixer
 # commits must not touch, on top of the built-in validation-policy files.
+# Wildcards also match dotfiles and dot-prefixed directories.
+# Use repository-relative globs without ./ or / prefixes, trailing /, or backslashes.
 # A matching fixer commit is kept on its recovery ref and waits for an explicit
 # human decision in both guardrail modes. Honored only from the trusted
 # base-branch repository config and included in the effective policy hash.

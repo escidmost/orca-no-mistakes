@@ -159,6 +159,8 @@ Media-publication settings are the documented exception to the scalar array repl
 
 `protected_paths` is an optional list of repository-relative globs (Node `path.matchesGlob` syntax, for example `AGENTS.md`, `**/package-lock.json`, or `generated/**`) that fixer commits must not touch. It extends the built-in validation-policy set and is read only from the trusted-base repository config: user-global config cannot set it, and the resolved list is part of the effective policy hash. Unlike content heuristics, a configured match is rejected in both guardrail modes. The coordinator anchors the candidate at `refs/no-mistakes/recover/<run-id>-fixer-<stage>-<round>`, keeps the worker worktree, and opens the guardrail recovery gate with a `fixer modified configured protected_paths: <paths>` warning.
 
+Wildcards also match dotfiles and dot-prefixed directories: `generated/**` protects `generated/.env`, and `**/c` protects `a/.b/c`. Matching also compares the path and pattern with one leading dot removed from each segment; this can conservatively protect additional paths. Literal dot-prefixed patterns such as `.github/**` remain supported. Patterns starting with `./` or `/`, ending with `/`, or containing a backslash are rejected; use repository-relative globs such as `generated/**` to protect directory contents.
+
 To resolve a refusal, inspect the candidate (`git show refs/no-mistakes/recover/<run-id>-fixer-<stage>-<round>`), then choose one:
 
 - `approve` applies that exact candidate when the protected edit is intended, then reruns review.
