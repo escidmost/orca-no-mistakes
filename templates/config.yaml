@@ -69,6 +69,19 @@ auto_fix:
   # guardrails: advisory
 
 # ------------------------------------------------------------------------------
+# Protected Paths
+# ------------------------------------------------------------------------------
+# Repository-relative glob patterns (Node path.matchesGlob syntax) that fixer
+# commits must not touch, on top of the built-in validation-policy files.
+# Wildcards also match dotfiles and dot-prefixed directories.
+# Use repository-relative globs without ./ or / prefixes, trailing /, or backslashes.
+# A matching fixer commit is kept on its recovery ref and waits for an explicit
+# human decision in both guardrail modes. Honored only from the trusted
+# base-branch repository config and included in the effective policy hash.
+# Example: ["AGENTS.md", "**/package-lock.json", "generated/**"]
+protected_paths: []
+
+# ------------------------------------------------------------------------------
 # CI Monitoring (ci stage)
 # ------------------------------------------------------------------------------
 ci:

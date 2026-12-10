@@ -344,6 +344,7 @@ export interface GitOperations {
     expectedHead: string,
     expectedSourceHead: string,
     guardrails?: GuardrailMode,
+    protectedPaths?: readonly string[],
   ): Promise<FixerChangesVerdict | void>;
   head(): Promise<string>;
   /** Diff between the resolved trusted base and the captured HEAD snapshot
@@ -3966,6 +3967,7 @@ export async function runPipeline(
                 path.join(artifactsDir, `fixer-${stage}-${round}.json`),
                 fixerRoles,
                 guardrailMode,
+                pipelineConfig.protected_paths,
                 orca,
                 git,
                 fixerSession,
@@ -3973,7 +3975,7 @@ export async function runPipeline(
                 fence,
                 async (candidate, worktree, violations) => {
                   const recoveryOptions = ["approve", "fix", "stop"];
-                  const question = `[guardrails: strict] Fixer candidate ${candidate} is retained at ${worktree}. Content warnings: ${JSON.stringify(violations)}. Approve applies this exact candidate and reruns review; fix rejects it and returns to the findings gate for retry; stop ends the run. Approval does not waive reviewer findings.`;
+                  const question = `[guardrails: ${guardrailMode}] Fixer candidate ${candidate} is retained at ${worktree}. Content warnings: ${JSON.stringify(violations)}. Approve applies this exact candidate and reruns review; fix rejects it and returns to the findings gate for retry; stop ends the run. Approval does not waive reviewer findings.`;
                   const opened = (gateId: string) => {
                     ledger.openGateAudit({
                       evidenceSha256: latestControlEntryByStage.get(stage)!.evidenceSha256,
@@ -5576,6 +5578,7 @@ async function releaseFixerWorker(
  * @param stage - The pipeline stage being fixed
  * @param findings - Findings the fixer must resolve
  * @param guardrails - Policy for handling protected validation changes
+ * @param protectedPaths - Trusted-base globs a fixer commit must not touch
  * @param retainedSession - An optional worker session to reuse
  * @returns Repository heads before and after the fix, the resolved agent, any guardrail violations, and optional fallback or retained-session details
  */
@@ -5591,6 +5594,7 @@ async function runFixer(
   reportPath: string,
   role: ResolvedRoleConfig,
   guardrails: GuardrailMode,
+  protectedPaths: readonly string[],
   orca: OrcaOperations,
   git: GitOperations,
   retainedSession: FixerSession | undefined,
@@ -5748,7 +5752,7 @@ async function runFixer(
       let verdict: FixerChangesVerdict | void;
       let recovered = false;
       try {
-        verdict = await git.assertFixerChangesAllowed(worktreePath, before, workerHead, guardrails);
+        verdict = await git.assertFixerChangesAllowed(worktreePath, before, workerHead, guardrails, protectedPaths);
       } catch (error) {
         if (!(error instanceof FixerPolicyViolationError) || !error.contentViolations?.length) {
           throw error;
@@ -7317,6 +7321,11 @@ async function command(
     timeoutMs?: number | null;
   } = {},
 ): Promise<CommandResult> {
+  // Orca prints a concise view for orchestration --json unless --full is
+  // passed; every orchestration parser here reads the full record.
+  if (args[0] === "orchestration" && args.includes("--json") && !args.includes("--full")) {
+    args = [...args, "--full"];
+  }
   return await new Promise((resolve, reject) => {
     const allocation = allocationCommands.getStore();
     const gated = allocation !== undefined;
@@ -7606,6 +7615,20 @@ function resolveOrcaCommand(override?: string): string {
   );
 }
 
+/**
+ * Orca handle that addresses the process's own operator: its terminal, or for
+ * native Orca chat sessions (no terminal), orca_session_id:<id>, which is also
+ * the from_handle their replies carry.
+ */
+export function callerNotifyHandle(): string | undefined {
+  return (
+    process.env.ORCA_TERMINAL_HANDLE ??
+    (process.env.ORCA_AGENT_SESSION_ID
+      ? `orca_session_id:${process.env.ORCA_AGENT_SESSION_ID}`
+      : undefined)
+  );
+}
+
 export class CliOrca implements OrcaOperations {
   readonly #acpxCommand: string;
   readonly #acpxEnvironment?: NodeJS.ProcessEnv;
@@ -7719,10 +7742,7 @@ export class CliOrca implements OrcaOperations {
     priority: "high" | "normal",
     type: "question" | "status",
   ): Promise<void> {
-    if (
-      !this.#notifyHandle ||
-      this.#notifyHandle === process.env.ORCA_TERMINAL_HANDLE
-    ) {
+    if (!this.#notifyHandle || this.#notifyHandle === callerNotifyHandle()) {
       return;
     }
     const failures: string[] = [];
@@ -7746,24 +7766,28 @@ export class CliOrca implements OrcaOperations {
         `could not notify terminal ${this.#notifyHandle}: ${String(error)}`,
       );
     });
-    await this.#json([
-      "terminal",
-      "send",
-      "--terminal",
-      this.#notifyHandle,
-      "--text",
-      prompt,
-      "--enter",
-      "--json",
-    ]).catch((error) => {
-      failures.push(
-        `could not wake terminal ${this.#notifyHandle}: ${String(error)}`,
-      );
-    });
+    // Only terminals can be woken by typing; chat sessions get the mail alone.
+    const wakeable = !this.#notifyHandle.startsWith("orca_session_id:");
+    if (wakeable) {
+      await this.#json([
+        "terminal",
+        "send",
+        "--terminal",
+        this.#notifyHandle,
+        "--text",
+        prompt,
+        "--enter",
+        "--json",
+      ]).catch((error) => {
+        failures.push(
+          `could not wake terminal ${this.#notifyHandle}: ${String(error)}`,
+        );
+      });
+    }
     if (failures.length > 0) {
       console.error(`warning: ${failures.join("; ")}`);
     }
-    if (failures.length === 2) {
+    if (failures.length === (wakeable ? 2 : 1)) {
       throw new Error(
         `${subject} notification could not be delivered to ${this.#notifyHandle} over any transport`,
       );
@@ -11347,6 +11371,7 @@ export class GitShell implements GitOperations {
     expectedHead: string,
     sourceHead: string,
     guardrails: GuardrailMode = "strict",
+    protectedPaths: readonly string[] = [],
   ): Promise<FixerChangesVerdict> {
     const changed = await this.#git(
       [
@@ -11387,6 +11412,13 @@ export class GitShell implements GitOperations {
     const protectedInlineTests: string[] = [];
     const protectedPolicy: string[] = [];
     const validationEntrypoints: string[] = [];
+    const stripLeadingDots = (value: string): string => value.replace(/(^|\/)\.+/g, "$1");
+    const configuredProtected = changedPaths.filter((filePath) =>
+      protectedPaths.some((pattern) =>
+        path.posix.matchesGlob(filePath, pattern) ||
+        path.posix.matchesGlob(stripLeadingDots(filePath), stripLeadingDots(pattern)),
+      ),
+    );
     for (const filePath of changedPaths) {
       if (isProtectedValidationPolicyPath(filePath)) {
         protectedPolicy.push(filePath);
@@ -11440,7 +11472,14 @@ export class GitShell implements GitOperations {
         `unexplained-policy-relaxation: fixer modified protected validation policy files: ${protectedPolicy.sort().join(", ")}`,
       );
     }
-    if (guardrails === "strict" && violations.length > 0) {
+    if (configuredProtected.length > 0) {
+      violations.push(
+        `fixer modified configured protected_paths: ${configuredProtected.sort().join(", ")}`,
+      );
+    }
+    // Configured protected_paths are an explicit opt-in, so they reject in
+    // every guardrail mode and route to the human recovery gate.
+    if ((guardrails === "strict" || configuredProtected.length > 0) && violations.length > 0) {
       throw new FixerPolicyViolationError(violations.join("; "), violations);
     }
     return { changed: changedPaths.length > 0, guardrailViolations: violations };
@@ -12611,8 +12650,7 @@ async function launchDetachedRun(
     userGlobalConfig.worktree_roots,
   );
   const existingRunId = stringFlag(flags, "run-id");
-  const notifyHandle =
-    stringFlag(flags, "notify") ?? process.env.ORCA_TERMINAL_HANDLE;
+  const notifyHandle = stringFlag(flags, "notify") ?? callerNotifyHandle();
   if (notifyHandle !== undefined) abortReap.notifyHandle = notifyHandle;
   else delete abortReap.notifyHandle;
   let configuredOrca: CliOrca | undefined;
@@ -13664,10 +13702,7 @@ async function deliverPendingOutcome(
     }
   }
   try {
-    if (
-      process.env.ORCA_TERMINAL_HANDLE &&
-      marker.notifyHandle === process.env.ORCA_TERMINAL_HANDLE
-    ) {
+    if (marker.notifyHandle === callerNotifyHandle()) {
       console.error(summary);
     } else {
       await new CliOrca({
@@ -14895,6 +14930,10 @@ function settleStrandedCancellation(
 }
 
 function isConsumerFenced(error: unknown): boolean {
+  return hasOrcaErrorCode(error, "consumer_fenced");
+}
+
+function hasOrcaErrorCode(error: unknown, code: string): boolean {
   if (!error) return false;
   if (typeof error === "object") {
     const candidate = error as {
@@ -14902,8 +14941,8 @@ function isConsumerFenced(error: unknown): boolean {
       error?: { code?: unknown };
     };
     if (
-      candidate.error?.code === "consumer_fenced" ||
-      candidate.code === "consumer_fenced"
+      candidate.error?.code === code ||
+      candidate.code === code
     ) {
       return true;
     }
@@ -14940,8 +14979,8 @@ function isConsumerFenced(error: unknown): boolean {
         error?: { code?: unknown };
       };
       if (
-        payload.error?.code === "consumer_fenced" ||
-        payload.code === "consumer_fenced"
+        payload.error?.code === code ||
+        payload.code === code
       ) {
         return true;
       }
@@ -15464,7 +15503,11 @@ async function reapStrandedGates(
                 runId: orchestrationRunId,
               }).failRun("Coordinator terminated before cleanup completed");
             } catch (error) {
-              if (!isConsumerFenced(error)) {
+              // A run Orca no longer has needs no settling.
+              if (
+                !isConsumerFenced(error) &&
+                !hasOrcaErrorCode(error, "run_not_found")
+              ) {
                 retained += 1;
                 console.error(
                   `no-mistakes: retained gate workspace ${gate.path}; its Orca run could not be settled: ${String(error)}`,
@@ -15762,7 +15805,11 @@ async function reapStrandedGates(
               runId: orchestrationRunId,
             }).failRun("Coordinator terminated before cleanup completed");
           } catch (error) {
-            if (!isConsumerFenced(error)) {
+            // A run Orca no longer has needs no settling.
+            if (
+              !isConsumerFenced(error) &&
+              !hasOrcaErrorCode(error, "run_not_found")
+            ) {
               retained += 1;
               console.error(
                 `no-mistakes: retained gate workspace ${gate.path}; its Orca run could not be settled: ${String(error)}`,

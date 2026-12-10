@@ -24,6 +24,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import {
+  callerNotifyHandle,
   CliOrca,
   DomainLedger,
   FixerPolicyViolationError,
@@ -3941,6 +3942,7 @@ console.log(JSON.stringify({ result: { gate: { id: 'gate-review', status: 'resol
         "--resolution",
         "fix",
         "--json",
+        "--full",
       ],
     ]);
   } finally {
@@ -7486,6 +7488,75 @@ if (args[1] === 'run-create') {
       await orca.createGate("task-review", "Choose a review action."),
       "gate-review",
     );
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("callerNotifyHandle prefers the terminal, then the native chat session", () => {
+  const saved = {
+    term: process.env.ORCA_TERMINAL_HANDLE,
+    session: process.env.ORCA_AGENT_SESSION_ID,
+  };
+  try {
+    delete process.env.ORCA_TERMINAL_HANDLE;
+    delete process.env.ORCA_AGENT_SESSION_ID;
+    assert.equal(callerNotifyHandle(), undefined);
+    process.env.ORCA_AGENT_SESSION_ID = "chat-1";
+    assert.equal(callerNotifyHandle(), "orca_session_id:chat-1");
+    process.env.ORCA_TERMINAL_HANDLE = "term-1";
+    assert.equal(callerNotifyHandle(), "term-1");
+  } finally {
+    for (const [key, value] of [
+      ["ORCA_TERMINAL_HANDLE", saved.term],
+      ["ORCA_AGENT_SESSION_ID", saved.session],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("CliOrca mails a chat-session notify target without typing into a terminal", async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), "orca-gate-chat-"));
+  const fakeOrca = path.join(temp, "orca");
+  const callsPath = path.join(temp, "calls.jsonl");
+  try {
+    await writeFile(
+      fakeOrca,
+      `#!/usr/bin/env node
+import fs from 'node:fs'
+const args = process.argv.slice(2)
+fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(args) + '\\n')
+if (args[1] === 'run-create') {
+  console.log(JSON.stringify({ result: { run: { id: 'gate-run' } } }))
+} else if (args[1] === 'gate-create') {
+  console.log(JSON.stringify({ result: { gate: { id: 'gate-review' } } }))
+} else {
+  console.log(JSON.stringify({ result: { ok: true } }))
+}
+`,
+    );
+    await chmod(fakeOrca, 0o755);
+    const orca = new CliOrca({
+      command: fakeOrca,
+      cwd: temp,
+      notifyHandle: "orca_session_id:chat-1",
+    });
+    await orca.createRun("gate notification to chat");
+    await orca.createGate("task-review", "Choose a review action.");
+    const calls = (await readFile(callsPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    assert.ok(
+      calls.some(
+        (args) =>
+          args[1] === "send" &&
+          args[args.indexOf("--to") + 1] === "orca_session_id:chat-1",
+      ),
+    );
+    assert.equal(calls.some((args) => args[0] === "terminal"), false);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

@@ -130,6 +130,10 @@ export const OrcaNoMistakesConfigSchema = z.strictObject({
   evaluation: z.strictObject({ capture_on_completion: z.boolean().optional() }).optional(),
   agent_args_override: AgentArgsOverrideSchema.optional(),
   intent: z.string().optional(),
+  protected_paths: z.array(z.string().min(1).refine(
+    (pattern) => !pattern.startsWith('./') && !pattern.startsWith('/') && !pattern.endsWith('/') && !pattern.includes('\\'),
+    'protected_paths must be repository-relative globs without ./ or / prefixes, trailing /, or backslashes'
+  )).optional(),
   test_runbook: z.string().optional(),
   worktree_roots: z.record(z.string(), z.string()).superRefine((roots, context) => {
     for (const [checkout, root] of Object.entries(roots)) {
@@ -400,6 +404,7 @@ export interface ResolvedPipelineConfig {
   command_gates: CommandGate[]
   intent?: string
   test_runbook?: string
+  protected_paths: string[]
   auto_fix: ResolvedAutoFixConfig
   ci: ResolvedCiConfig
   media_publication: { enabled: boolean; approved_sha256: string[] }
@@ -460,6 +465,8 @@ export function resolvePipelineConfig(options: ResolverOptions = {}): ResolvedPi
       ])]
     },
     ...(r?.test_runbook ? { test_runbook: r.test_runbook } : {}),
+    // Repository-only: user-global config cannot widen or narrow fixer protection.
+    protected_paths: [...(r?.protected_paths ?? [])],
     auto_fix: {
       ...withAutoFixDefaults(autoFix),
       guardrails: r?.auto_fix?.guardrails ?? BASELINE_AUTO_FIX.guardrails
@@ -558,6 +565,19 @@ auto_fix:
   # Run-wide and resolved from the trusted base policy; the key is rejected on
   # per-stage or per-role auto_fix blocks.
   # guardrails: advisory
+
+# ------------------------------------------------------------------------------
+# Protected Paths
+# ------------------------------------------------------------------------------
+# Repository-relative glob patterns (Node path.matchesGlob syntax) that fixer
+# commits must not touch, on top of the built-in validation-policy files.
+# Wildcards also match dotfiles and dot-prefixed directories.
+# Use repository-relative globs without ./ or / prefixes, trailing /, or backslashes.
+# A matching fixer commit is kept on its recovery ref and waits for an explicit
+# human decision in both guardrail modes. Honored only from the trusted
+# base-branch repository config and included in the effective policy hash.
+# Example: ["AGENTS.md", "**/package-lock.json", "generated/**"]
+protected_paths: []
 
 # ------------------------------------------------------------------------------
 # CI Monitoring (ci stage)

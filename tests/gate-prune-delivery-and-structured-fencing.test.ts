@@ -122,6 +122,83 @@ else out({ accepted: true })
   }
 });
 
+test("stranded cleanup treats an Orca run that no longer exists as settled", async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), "onm-run-not-found-"));
+  const repo = path.join(temp, "repo");
+  await mkdir(path.join(repo, ".orca", "no-mistakes"), { recursive: true });
+  git(repo, "-c", "init.templateDir=", "init", "-b", "feature");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "Test User");
+  git(repo, "commit", "--allow-empty", "-m", "seed");
+  const canonicalRepo = await realpath(repo);
+  const runId = "run-not-found";
+  const gateName = `no-mistakes-gate-${runId}`;
+  const branch = `evs/${gateName}`;
+  const gatePath = path.join(temp, gateName);
+  git(canonicalRepo, "worktree", "add", "-b", branch, gatePath);
+  const canonicalGate = await realpath(gatePath);
+  const gateHead = git(canonicalGate, "rev-parse", "HEAD");
+  git(canonicalRepo, "worktree", "remove", canonicalGate);
+  const gateId = `repo::${canonicalGate}`;
+  const calls = path.join(temp, "calls.jsonl");
+  const orcaCommand = path.join(temp, "orca");
+  await writeFile(
+    orcaCommand,
+    `#!/usr/bin/env node
+import { appendFileSync } from "node:fs"
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n")
+const out = (result) => console.log(JSON.stringify({ result }))
+if (args[0] === "worktree" && args[1] === "list") out({ worktrees: [{
+  id: ${JSON.stringify(`repo::${canonicalRepo}`)},
+  path: ${JSON.stringify(canonicalRepo)},
+  branch: "refs/heads/feature",
+  head: ${JSON.stringify(gateHead)}
+}] })
+else if (args[0] === "orchestration" && args[1] === "task-list") {
+  console.log(JSON.stringify({ ok: false, error: { code: "run_not_found", message: "Run was not found." } }))
+  process.exit(1)
+}
+else out({ accepted: true })
+`,
+  );
+  await chmod(orcaCommand, 0o755);
+  const restore = setEnv(path.join(temp, "home"), orcaCommand);
+  const ledger = new DomainLedger({ repositoryPath: canonicalRepo });
+  ledger.startRun({
+    baseBranch: "main",
+    branch: "feature",
+    intent: "terminal branch cleanup retry",
+    policySha256: "f".repeat(64),
+    repoRoot: canonicalRepo,
+    runId,
+    submissionCommitOid: gateHead,
+  });
+  assert.equal(ledger.finishRun(runId, "failed", gateHead), true);
+  ledger.close();
+  const marker = markerPath(canonicalRepo, gateId);
+  await writeFile(
+    marker,
+    JSON.stringify({
+      createdAt: new Date().toISOString(),
+      gate: { branch, id: gateId, kind: "orca", path: canonicalGate },
+      originWorktree: canonicalRepo,
+      runId,
+      terminalHandle: "term-dead",
+    }),
+  );
+
+  git(canonicalRepo, "update-ref", `refs/no-mistakes/recover/${runId}`, gateHead);
+
+  try {
+    await main(["prune", "--stranded", "--repo", canonicalRepo]);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    restore();
+    await rm(temp, { force: true, recursive: true });
+  }
+});
+
 test("stranded cleanup clears delivered pending outcome immediately and renders when targeting origin terminal", async () => {
   const temp = await mkdtemp(path.join(tmpdir(), "onm-origin-deliver-"));
   const repo = path.join(temp, "repo");
