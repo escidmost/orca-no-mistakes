@@ -113,7 +113,9 @@ export const StagesConfigSchema = z.strictObject(
 export type StagesConfig = z.infer<typeof StagesConfigSchema>
 
 export const CiConfigSchema = z.strictObject({
+  instructions: z.string().optional(),
   no_ci: z.boolean().optional(),
+  review_bot_comments: z.boolean().optional(),
   timeout_ms: z.number().int().nonnegative().optional()
 })
 
@@ -175,8 +177,12 @@ export const BASELINE_AUTO_FIX = {
 export const DEFAULT_CI_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000
 
 export interface ResolvedCiConfig {
+  /** Trusted base-branch guidance appended to the CI fixer prompt. */
+  instructions?: string
   /** Trusted base-branch declaration that the repository has no CI. */
   no_ci: boolean
+  /** Trusted base-branch opt-in to report unresolved review-bot comments as findings. */
+  review_bot_comments: boolean
   /** Idle timeout in milliseconds; 0 means unlimited. */
   timeout_ms: number
 }
@@ -472,10 +478,12 @@ export function resolvePipelineConfig(options: ResolverOptions = {}): ResolvedPi
       guardrails: r?.auto_fix?.guardrails ?? BASELINE_AUTO_FIX.guardrails
     },
     agent_args_override: agentArgs,
-    // no_ci is a pushed-branch trust decision, so only the repository config
-    // (extracted from the trusted base ref) may declare it.
+    // no_ci, instructions, and review_bot_comments are trust decisions, so only
+    // the repository config (extracted from the trusted base ref) may set them.
     ci: {
+      ...(r?.ci?.instructions?.trim() ? { instructions: r.ci.instructions.trim() } : {}),
       no_ci: r?.ci?.no_ci ?? false,
+      review_bot_comments: r?.ci?.review_bot_comments ?? false,
       timeout_ms: r?.ci?.timeout_ms ?? u?.ci?.timeout_ms ?? DEFAULT_CI_TIMEOUT_MS
     },
     stages
@@ -587,6 +595,18 @@ ci:
   # (default: false). Honored only from the trusted base-branch repository
   # config; the stage still monitors until the PR is merged or closed.
   no_ci: false
+
+  # Report unresolved review-thread comments from GitHub App bots (such as
+  # Greptile) as ask-user findings once checks pass (default: false). Select
+  # fix to repair them or approve to dismiss them and keep monitoring. Honored
+  # only from the trusted base-branch repository config.
+  review_bot_comments: false
+
+  # Extra guidance appended to the CI fixer prompt when it repairs failing
+  # checks (default: unset). Honored only from the trusted base-branch
+  # repository config; it adds to the fixer rules and never relaxes them.
+  # instructions: |
+  #   Run npm run lint before committing a CI repair.
 
   # Idle timeout in milliseconds before the ci stage opens a gate
   # (default: 604800000 = 7 days; 0 = unlimited). Re-armed whenever the

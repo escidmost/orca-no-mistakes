@@ -21,6 +21,7 @@ type Scenario = {
   failOncePollingMerge?: boolean
   failingChecksFirst?: boolean
   repairFailingCheck?: boolean
+  reviewBotComment?: boolean
   crashAfterRepair?: boolean
 }
 
@@ -39,6 +40,11 @@ async function runScenario(scenario: Scenario) {
     git(repo, 'config', 'user.name', 'Test User')
     await writeFile(path.join(repo, 'file.txt'), 'base\n')
     git(repo, 'add', 'file.txt')
+    if (scenario.reviewBotComment) {
+      await mkdir(path.join(repo, '.orca'))
+      await writeFile(path.join(repo, '.orca', 'no-mistakes.yaml'), 'ci:\n  review_bot_comments: true\n  instructions: Keep repairs minimal.\n')
+      git(repo, 'add', '.orca/no-mistakes.yaml')
+    }
     git(repo, 'commit', '-m', 'base')
     git(repo, 'remote', 'add', 'origin', remote)
     git(repo, 'push', '-u', 'origin', 'main')
@@ -47,6 +53,7 @@ async function runScenario(scenario: Scenario) {
     git(repo, 'commit', '-am', 'candidate')
     const repoRoot = await realpath(repo)
     const candidate = git(repo, 'rev-parse', 'HEAD')
+    const repairs = scenario.repairFailingCheck === true || scenario.reviewBotComment === true
     // The CI fixer's commit, prepared off-branch so the fake worker can hand it back.
     await writeFile(path.join(repo, 'file.txt'), 'repaired\n')
     const repaired = git(repo, 'commit-tree', git(repo, 'write-tree'), '-p', candidate, '-m', 'fix: repair build')
@@ -109,7 +116,7 @@ async function runScenario(scenario: Scenario) {
           throw new Error('simulated transient poll failure')
         }
         // The PR stays open for two polls after its binding settled, then merges.
-        if (bound && pullRequest && pollsSinceBound++ >= 2 && !scenario.failingChecksFirst && !scenario.repairFailingCheck) pullRequest = { ...pullRequest, state: 'MERGED' }
+        if (bound && pullRequest && pollsSinceBound++ >= 2 && !scenario.failingChecksFirst && !repairs) pullRequest = { ...pullRequest, state: 'MERGED' }
         if (pullRequest) pullRequest = { ...pullRequest, headOid: git(remote, 'rev-parse', 'refs/heads/feature') }
         return { exact: pullRequest, nearMatches: [] }
       },
@@ -125,7 +132,7 @@ async function runScenario(scenario: Scenario) {
           checks: [{ bucket, conclusion: failing ? bucket.toUpperCase() : 'SUCCESS', kind: 'check-run', name: 'build', status: 'COMPLETED', url: 'https://github.com/owner/repo/actions/runs/1/job/2' }],
           draft: false, headOid, mergeable: 'MERGEABLE', number: 80, state: pullRequest!.state,
         }
-        if (!failing) pullRequest = { ...pullRequest!, state: 'MERGED' }
+        if (!failing && (!repairs || headOid === repaired)) pullRequest = { ...pullRequest!, state: 'MERGED' }
         return observation
       },
       createPullRequest: async ({ body, title }: { body: string; title: string }) => {
@@ -136,6 +143,7 @@ async function runScenario(scenario: Scenario) {
           url: 'https://github.com/owner/repo/pull/80',
         }
       },
+      observeReviewBotComments: async () => [{ author: 'greptile-apps', body: 'handle the empty case', id: 11, line: 1, path: 'file.txt', url: 'https://github.com/owner/repo/pull/80#r11' }],
       readActionsJobLog: async (url: string) => `log for ${url}\nerror: build failed`,
       observeIssueComments: async () => [],
       createIssueComment: async () => {},
@@ -159,7 +167,7 @@ async function runScenario(scenario: Scenario) {
       publicationRunner: runner,
     }
     const shell = new GitShell({ repo: repoRoot })
-    if (scenario.repairFailingCheck) {
+    if (repairs) {
       Object.assign(shell, {
         assertFixerChangesAllowed: async () => ({ changed: true, guardrailViolations: [] }),
         headOf: async () => repaired,
@@ -222,6 +230,18 @@ test('a run interrupted after its CI repair resumes into revalidation and republ
   assert.equal(outcome.launches.filter((launch) => launch.role === 'fixer').length, 1, 'the repair is not repeated')
   assert.deepEqual(outcome.candidates('push'), [outcome.candidate, outcome.repaired])
   assert.equal(outcome.candidates('pr').at(-1), outcome.repaired)
+  assert.equal(outcome.candidates('ci').at(-1), outcome.repaired)
+})
+
+test('an opted-in review-bot comment is repaired once at the gate and stays dismissed after republication', async () => {
+  const outcome = await runScenario({ reviewBotComment: true })
+  assert.equal(outcome.gateWaits, 1, 'bot comments ask the user; the same comment is not reported again')
+  const fixers = outcome.launches.filter((launch) => launch.role === 'fixer')
+  assert.deepEqual(fixers.map((launch) => launch.stage), ['ci'])
+  assert.match(fixers[0]!.prompt, /ci-review-bot-11/)
+  assert.match(fixers[0]!.prompt, /Repository CI repair instructions \(trusted[\s\S]*Keep repairs minimal\./)
+  assert.doesNotMatch(fixers[0]!.prompt, /untrusted_ci_logs/, 'no check logs are fetched for a comment repair')
+  assert.deepEqual(outcome.candidates('push'), [outcome.candidate, outcome.repaired])
   assert.equal(outcome.candidates('ci').at(-1), outcome.repaired)
 })
 

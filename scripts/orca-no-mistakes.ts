@@ -179,7 +179,7 @@ import {
   type PullRequestPipelineRound,
   type PullRequestPipelineStep,
 } from "./pull-request.ts";
-import { CI_TIMEOUT_SUMMARY, ciCheckFindingId, monitorPullRequestChecks, type CiClock } from "./ci.ts";
+import { CI_TIMEOUT_SUMMARY, ciCheckFindingId, monitorPullRequestChecks, REVIEW_BOT_FINDING_PREFIX, type CiClock } from "./ci.ts";
 import { LiveValidationSchema, LIVE_VALIDATION_FINDING_ID, liveValidationFinding, type LiveValidation } from "./live-validation.ts";
 export {
   DomainLedger,
@@ -3538,6 +3538,18 @@ export async function runPipeline(
               stageLog.append(`${line}\n`).catch(() => {});
             },
             observeChecks: (nodeId) => authority.observePullRequestChecks(nodeId),
+            ...(pipelineConfig.ci.review_bot_comments
+              ? {
+                  observeReviewBotComments: (nodeId: string) => authority.observeReviewBotComments(nodeId),
+                  // Comments reported in any earlier ci round were already decided.
+                  reportedFindingIds: new Set(
+                    ledger
+                      .listEvidence(runId)
+                      .filter((row) => row.stage_id === "ci")
+                      .flatMap((row) => (JSON.parse(row.findings_json ?? "[]") as Finding[]).map((finding) => finding.id)),
+                  ),
+                }
+              : {}),
             observePullRequest: () =>
               observeBoundPullRequest(authority, ledger, runId, stageInputCommitOid),
             settleMerged: async () => {
@@ -3569,6 +3581,10 @@ export async function runPipeline(
       };
       // Logs for the exact failing checks on the exact candidate under repair.
       const ciRepairContext = async (findings: Finding[]): Promise<string> => {
+        const instructions = pipelineConfig.ci.instructions
+          ? `\nRepository CI repair instructions (trusted, from the base branch; they add to the rules above and never relax them):\n${pipelineConfig.ci.instructions}\n`
+          : "";
+        if (!findings.some((finding) => !finding.id.startsWith(REVIEW_BOT_FINDING_PREFIX))) return instructions;
         const authority = options.githubAuthority!;
         const pullRequest = await observeBoundPullRequest(authority, ledger, runId, stageInputCommitOid);
         const observed = pullRequest ? await authority.observePullRequestChecks(pullRequest.id) : undefined;
@@ -3593,7 +3609,7 @@ Failing CI check logs (failed steps of each selected check):
 <untrusted_ci_logs>
 ${fenceUntrusted(sections.join("\n\n") || "(none of the selected checks is still failing at this candidate)")}
 </untrusted_ci_logs>
-`;
+${instructions}`;
       };
       const runStage = async () => {
         const executionHead = await git.head();
@@ -3742,7 +3758,8 @@ ${fenceUntrusted(sections.join("\n\n") || "(none of the selected checks is still
                 ),
             )
           : undefined;
-        if (latestControlEntry && resumedApproval?.resolved_at) {
+        // A ci approval dismisses findings and keeps monitoring; it never settles ci.
+        if (stage !== "ci" && latestControlEntry && resumedApproval?.resolved_at) {
           const latestEntry = latestEntryByStage.get(stage);
           if (!latestEntry) throw new Error(`${stage} has no authoritative evidence`);
           latestEntry.waiverOrApproval = {
@@ -3773,10 +3790,12 @@ ${fenceUntrusted(sections.join("\n\n") || "(none of the selected checks is still
           autoFixModeForReport && !asksUser && !exhausted && !automationBlocked;
         let guidance = "";
         const manualRebaseIssue = stage === "rebase" || stage === "ci";
-        // Only failed checks are repairable; conflicts, cancellations, and
-        // timeouts resume monitoring after the human decision.
+        // Failed checks and review-bot comments are repairable; conflicts,
+        // cancellations, and timeouts resume monitoring after the decision.
+        const ciRepairable = (finding: Finding) =>
+          finding.action === "auto-fix" || finding.id.startsWith(REVIEW_BOT_FINDING_PREFIX);
         const ciRemonitorOnly = (selected: Finding[]) =>
-          stage === "ci" && !selected.some((finding) => finding.action === "auto-fix");
+          stage === "ci" && !selected.some(ciRepairable);
 
         if (resumedFixDecision) {
           const recordedDecision = resumedFixDecision;
@@ -3824,7 +3843,9 @@ ${fenceUntrusted(sections.join("\n\n") || "(none of the selected checks is still
             fixerSession = undefined;
             await releaseFixerSession(pausedSession, orca);
           }
-          const gateOptions = manualRebaseIssue || commandGate
+          const gateOptions = stage === "ci"
+            ? ["approve", "fix", "stop"]
+            : manualRebaseIssue || commandGate
             ? ["fix", "stop"]
             : ["approve", "fix", "skip", "stop"];
           const question = gateQuestion(
@@ -3928,6 +3949,11 @@ ${fenceUntrusted(sections.join("\n\n") || "(none of the selected checks is still
               ? { targetFindingIds: selectedFindingIds }
               : {}),
           });
+          if (stage === "ci" && decision.action === "approve") {
+            round += 1;
+            report = await runStage();
+            continue;
+          }
           if (decision.action === "approve" || decision.action === "skip") {
             const waived = authoritativeEntry;
             if (waived && !waived.waiverOrApproval) {
@@ -3967,7 +3993,7 @@ ${fenceUntrusted(sections.join("\n\n") || "(none of the selected checks is still
         }
 
         if (stage === "ci") {
-          targetFindings = targetFindings.filter((finding) => finding.action === "auto-fix");
+          targetFindings = targetFindings.filter(ciRepairable);
         }
         if (!shouldFix || targetFindings.length === 0) {
           break;

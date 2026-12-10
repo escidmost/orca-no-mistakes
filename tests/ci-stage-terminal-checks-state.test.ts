@@ -23,7 +23,7 @@ function harness(ticks: Array<{ pr: GithubPullRequestObservation; checks?: Githu
   const run = () => monitorPullRequestChecks({
     candidateCommitOid: HEAD,
     clock: { now: () => 0, sleep: async (ms) => { sleeps.push(ms) } },
-    config: { no_ci: false, timeout_ms: 0 },
+    config: { no_ci: false, review_bot_comments: false, timeout_ms: 0 },
     heartbeat: () => {},
     log: (line) => log.push(line),
     observeChecks: async () => ticks[Math.min(index, ticks.length - 1)]!.checks ?? checks({ checks: [] }),

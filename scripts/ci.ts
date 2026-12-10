@@ -1,5 +1,5 @@
 import type { ResolvedCiConfig } from './config.ts'
-import type { GithubPullRequestChecksObservation, GithubPullRequestObservation } from './github.ts'
+import type { GithubPullRequestChecksObservation, GithubPullRequestObservation, GithubReviewBotComment } from './github.ts'
 import type { Finding, StageReport } from './orca-no-mistakes.ts'
 
 export const CHECKS_PASSED_MSG = 'all CI checks passed - still monitoring until merged or closed'
@@ -10,6 +10,26 @@ export const NO_CHECKS_YET_MSG = 'no CI checks reported yet, waiting for checks 
 export const CI_TIMEOUT_SUMMARY = 'CI monitoring timed out before PR was merged or closed'
 
 export class CiMonitorError extends Error {}
+
+export const REVIEW_BOT_FINDING_PREFIX = 'ci-review-bot-'
+const REVIEW_BOT_BODY_LIMIT = 2 * 1024
+const REVIEW_BOT_FINDING_LIMIT = 50
+
+/** Unresolved review-bot comments not yet reported in this run, as bounded ask-user findings. */
+export function reviewBotFindings(comments: readonly GithubReviewBotComment[], reported: ReadonlySet<string>): Finding[] {
+  const fresh = comments.filter((comment) => !reported.has(`${REVIEW_BOT_FINDING_PREFIX}${comment.id}`))
+  return fresh.slice(0, REVIEW_BOT_FINDING_LIMIT).map((comment) => {
+    const body = comment.body.length > REVIEW_BOT_BODY_LIMIT ? `${comment.body.slice(0, REVIEW_BOT_BODY_LIMIT)}... (truncated)` : comment.body
+    return {
+      action: 'ask-user',
+      description: `${comment.author}: ${body} (${comment.url})`,
+      ...(comment.path ? { file: comment.path } : {}),
+      id: `${REVIEW_BOT_FINDING_PREFIX}${comment.id}`,
+      ...(comment.line ? { line: comment.line } : {}),
+      severity: 'warning'
+    }
+  })
+}
 
 export function ciCheckFindingId(name: string): string {
   return `ci-${name.replace(/[^A-Za-z0-9_-]+/g, '-')}`
@@ -42,6 +62,10 @@ export async function monitorPullRequestChecks(input: {
   log: (line: string) => void
   observeChecks: (pullRequestNodeId: string) => Promise<GithubPullRequestChecksObservation>
   observePullRequest: () => Promise<GithubPullRequestObservation | null>
+  /** Present only when trusted config opts into `ci.review_bot_comments`. */
+  observeReviewBotComments?: (pullRequestNodeId: string) => Promise<GithubReviewBotComment[]>
+  /** Finding ids already reported earlier in the run; their comments stay dismissed. */
+  reportedFindingIds?: ReadonlySet<string>
   settleMerged: () => Promise<{ number: number }>
 }): Promise<StageReport> {
   const now = input.clock?.now ?? Date.now
@@ -110,6 +134,22 @@ export async function monitorPullRequestChecks(input: {
     if (findings.length > 0) {
       input.log('CI failures detected')
       return { findings, summary: `CI failures detected on pull request #${pullRequest.number}` }
+    }
+
+    const green = !pending && (observed.checks.length > 0 || input.config.no_ci)
+    if (green && input.observeReviewBotComments) {
+      let comments: GithubReviewBotComment[] | undefined
+      try {
+        comments = await input.observeReviewBotComments(pullRequest.id)
+      } catch (error) {
+        // Unread comments are retried on the next poll; the idle timeout still applies.
+        say(`review-bot comments unreadable, retrying: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      const botFindings = comments ? reviewBotFindings(comments, input.reportedFindingIds ?? new Set()) : []
+      if (botFindings.length > 0) {
+        input.log('review-bot comments detected')
+        return { findings: botFindings, summary: `Review-bot comments on pull request #${pullRequest.number}` }
+      }
     }
 
     if (observed.checks.length === 0) say(input.config.no_ci ? NO_CHECKS_PASSED_MSG : NO_CHECKS_YET_MSG)
