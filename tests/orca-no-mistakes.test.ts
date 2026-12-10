@@ -3941,6 +3941,7 @@ console.log(JSON.stringify({ result: { gate: { id: 'gate-review', status: 'resol
         "--resolution",
         "fix",
         "--json",
+        "--full",
       ],
     ]);
   } finally {

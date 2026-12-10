@@ -7316,6 +7316,11 @@ async function command(
     timeoutMs?: number | null;
   } = {},
 ): Promise<CommandResult> {
+  // Orca prints a concise view for orchestration --json unless --full is
+  // passed; every orchestration parser here reads the full record.
+  if (args[0] === "orchestration" && args.includes("--json") && !args.includes("--full")) {
+    args = [...args, "--full"];
+  }
   return await new Promise((resolve, reject) => {
     const allocation = allocationCommands.getStore();
     const gated = allocation !== undefined;
