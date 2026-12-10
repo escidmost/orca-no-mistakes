@@ -90,7 +90,9 @@ test("watchdog rejects a disconnected terminal during a silent poll", async () =
   const showCountPath = path.join(temp, "show-count");
   const restoreHome = isolateHome(temp);
   const previousIdle = process.env.WORKER_IDLE_TIMEOUT_MS;
-  process.env.WORKER_IDLE_TIMEOUT_MS = "300";
+  // Watchdog interval is idle/4 (500ms); the idle timeout must outlast the
+  // disconnect probe even on a loaded runner.
+  process.env.WORKER_IDLE_TIMEOUT_MS = "2000";
   try {
     await writeFile(
       fakeOrca,
@@ -108,7 +110,9 @@ if (args[0] === 'orchestration' && args[1] === 'run-create') {
   } else {
     const count = fs.existsSync(${JSON.stringify(showCountPath)}) ? Number(fs.readFileSync(${JSON.stringify(showCountPath)}, 'utf8')) : 0
     fs.writeFileSync(${JSON.stringify(showCountPath)}, String(count + 1))
-    if (count === 0 || count % 2 === 0) out({ terminal: { connected: true, lastOutputAt: 1 } })
+    // Any poller may take the one connected probe; every later probe stays
+    // disconnected so no poll ordering can hide the disconnect.
+    if (count === 0) out({ terminal: { connected: true, lastOutputAt: 1 } })
     else out({ terminal: { connected: false, lastOutputAt: 1 } })
   }
 } else if (args[0] === 'orchestration' && args[1] === 'dispatch') {
