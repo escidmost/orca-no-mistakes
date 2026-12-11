@@ -246,6 +246,7 @@ const RESERVED_HARNESS_ARGS: Record<string, ReadonlySet<string>> = {
   codex: new Set([
     '--ask-for-approval',
     '--dangerously-bypass-approvals-and-sandbox',
+    '--dangerously-bypass-hook-trust',
     '--profile',
     '--sandbox',
     '-a',
@@ -276,7 +277,8 @@ const RESERVED_CONFIG_KEYS: Record<string, ReadonlySet<string>> = {
 const REQUIRED_HARNESS_ARGS: Record<string, readonly string[]> = {
   agy: ['--dangerously-skip-permissions'],
   claude: ['--dangerously-skip-permissions', '--settings', '{"attribution":{"commit":"","pr":"","sessionUrl":false}}'],
-  codex: ['--dangerously-bypass-approvals-and-sandbox'],
+  // Hook trust prompts are invisible to the gate and stall workers until their timeout.
+  codex: ['--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust'],
   kimi: ['--auto'],
 }
 
