@@ -90,6 +90,18 @@ ci:
   # config; the stage still monitors until the PR is merged or closed.
   no_ci: false
 
+  # Report unresolved review-thread comments from GitHub App bots (such as
+  # Greptile) as ask-user findings once checks pass (default: false). Select
+  # fix to repair them or approve to dismiss them and keep monitoring. Honored
+  # only from the trusted base-branch repository config.
+  review_bot_comments: false
+
+  # Extra guidance appended to the CI fixer prompt when it repairs failing
+  # checks (default: unset). Honored only from the trusted base-branch
+  # repository config; it adds to the fixer rules and never relaxes them.
+  # instructions: |
+  #   Run npm run lint before committing a CI repair.
+
   # Idle timeout in milliseconds before the ci stage opens a gate
   # (default: 604800000 = 7 days; 0 = unlimited). Re-armed whenever the
   # PR base branch tip advances.

@@ -526,7 +526,9 @@ function nextSnapshot(
       {
         const stage = next.stages.find((item) => item.id === transition.stage);
         const findings = transition.findings
-          ? updateFindings(stage?.findings ?? [], transition.findings)
+          ? updateFindings(stage?.findings ?? [], transition.findings, {
+              inheritApproval: transition.stage !== "ci",
+            })
           : undefined;
         const analysisFindings = findings && stage?.findings
           ? { new: 0, stillOpen: 0, reopened: 0 }
@@ -604,7 +606,7 @@ function nextSnapshot(
     case "gate-resolved":
       {
         const stage = next.stages.find((item) => item.id === transition.stage);
-        const approved = next.gate?.gateKind === "guardrail"
+        const approved = next.gate?.gateKind === "guardrail" || transition.stage === "ci"
           ? stage?.findings
           : ["approve", "skip"].includes(transition.decision)
           ? stage?.findings?.map((finding) =>

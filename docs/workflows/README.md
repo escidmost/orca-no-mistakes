@@ -10,7 +10,7 @@ Follow the nine numbered stages from left to right. The lanes distinguish coordi
 
 Before this flow, initialize the repository's publication route and submit a clean feature-branch commit with intent. Both direct `run` and local-gate admission launch the same isolated pipeline. Trusted-base command gates can extend the local stages before publication.
 
-The `pr` notification means the PR is ready. The `ci` stage continues until it observes the exact matching merged PR. An external operator handles failed checks, conflicts, and merge; the pipeline records the resulting facts. Completion includes custody return and an unsigned, tamper-evident attestation. It does not establish required-check completeness or delivered-tree integrity.
+The `pr` notification means the PR is ready. The `ci` stage continues until it observes the exact matching merged PR. Failed checks go through the findings loop for repair and republication ([ADR-0017](../adr/0017-ci-repair-and-candidate-republication.md)); cancellations, conflicts, timeouts, and merge require external action. Completion includes custody return and an unsigned, tamper-evident attestation. It does not establish required-check completeness or delivered-tree integrity.
 
 Sources: [stage order](../../scripts/config.ts), [pipeline coordinator](../../scripts/orca-no-mistakes.ts), [CI monitor](../../scripts/ci.ts), and [orchestration contract](../current-architecture.md#orchestration).
 
@@ -32,7 +32,7 @@ Automatic repair requires enabled Auto-fix, only `auto-fix` findings, remaining 
 
 Other gates have different meanings:
 
-- **CI:** `fix` resumes monitoring after external action; it never dispatches a CI fixer.
+- **CI:** see [Findings and gates](../current-architecture.md#findings-and-gates) for repair, monitoring, and `approve`/`fix`/`stop` semantics.
 - **Rebase conflict:** resolve it externally, then choose `fix` to retry rebase.
 - **Failed command gate:** `fix` authorizes the fixer path and reruns the required command; approval cannot certify a failed command.
 - **Worker question:** send `reply: <actual answer>` or `stop`.

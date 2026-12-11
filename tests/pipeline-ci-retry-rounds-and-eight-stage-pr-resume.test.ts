@@ -20,6 +20,9 @@ type Scenario = {
   eightStage?: boolean
   failOncePollingMerge?: boolean
   failingChecksFirst?: boolean
+  repairFailingCheck?: boolean
+  reviewBotComment?: boolean
+  crashAfterRepair?: boolean
 }
 
 async function runScenario(scenario: Scenario) {
@@ -37,6 +40,11 @@ async function runScenario(scenario: Scenario) {
     git(repo, 'config', 'user.name', 'Test User')
     await writeFile(path.join(repo, 'file.txt'), 'base\n')
     git(repo, 'add', 'file.txt')
+    if (scenario.reviewBotComment) {
+      await mkdir(path.join(repo, '.orca'))
+      await writeFile(path.join(repo, '.orca', 'no-mistakes.yaml'), 'ci:\n  review_bot_comments: true\n  instructions: Keep repairs minimal.\n')
+      git(repo, 'add', '.orca/no-mistakes.yaml')
+    }
     git(repo, 'commit', '-m', 'base')
     git(repo, 'remote', 'add', 'origin', remote)
     git(repo, 'push', '-u', 'origin', 'main')
@@ -45,6 +53,11 @@ async function runScenario(scenario: Scenario) {
     git(repo, 'commit', '-am', 'candidate')
     const repoRoot = await realpath(repo)
     const candidate = git(repo, 'rev-parse', 'HEAD')
+    const repairs = scenario.repairFailingCheck === true || scenario.reviewBotComment === true
+    // The CI fixer's commit, prepared off-branch so the fake worker can hand it back.
+    await writeFile(path.join(repo, 'file.txt'), 'repaired\n')
+    const repaired = git(repo, 'commit-tree', git(repo, 'write-tree'), '-p', candidate, '-m', 'fix: repair build')
+    git(repo, 'checkout', '--', 'file.txt')
     const base = git(repo, 'rev-parse', 'origin/main')
     const destination = 'https://github.com/owner/repo.git'
     const runner: CommandRunner = (executable, args, options) => {
@@ -56,6 +69,8 @@ async function runScenario(scenario: Scenario) {
     let dispatch = 0
     let gateWaits = 0
     const taskStages = new Map<string, string>()
+    let crashed = false
+    const launches: { candidate: string; prompt: string; role: string; stage: string }[] = []
     const orca: OrcaOperations = {
       createRun: async () => 'run-ci-rounds',
       createTask: async (spec) => {
@@ -63,7 +78,12 @@ async function runScenario(scenario: Scenario) {
         taskStages.set(taskId, spec.match(/^\[([^\]]+)\]/)?.[1] ?? '')
         return taskId
       },
-      startWorker: async (taskId, launch) => ({
+      startWorker: async (taskId, launch) => {
+        if (scenario.crashAfterRepair && !crashed && launch.stage === 'review' && git(repo, 'rev-parse', 'HEAD') === repaired) {
+          crashed = true
+          throw new Error('simulated crash after CI repair')
+        }
+        return (launches.push({ candidate: git(repo, 'rev-parse', 'HEAD'), prompt: launch.prompt, role: launch.role, stage: launch.stage }), {
         dispatchId: `dispatch-${++dispatch}`,
         report: withLivePass(launch, { findings: [], summary: `${launch.stage} passed` }),
         shutdownConfirmed: false,
@@ -71,7 +91,8 @@ async function runScenario(scenario: Scenario) {
         terminalHandle: `term-${dispatch}`,
         worktreeId: launch.worktree === 'new-child' ? `worktree-${dispatch}` : undefined,
         worktreePath: launch.worktree === 'new-child' ? `/tmp/worktree-${dispatch}` : undefined,
-      }),
+      })
+      },
       finishWorker: async (worker) => { worker.shutdownConfirmed = true },
       removeWorktree: async () => {},
       completeTask: async () => {},
@@ -95,18 +116,23 @@ async function runScenario(scenario: Scenario) {
           throw new Error('simulated transient poll failure')
         }
         // The PR stays open for two polls after its binding settled, then merges.
-        if (bound && pullRequest && pollsSinceBound++ >= 2 && !scenario.failingChecksFirst) pullRequest = { ...pullRequest, state: 'MERGED' }
+        if (bound && pullRequest && pollsSinceBound++ >= 2 && !scenario.failingChecksFirst && !repairs) pullRequest = { ...pullRequest, state: 'MERGED' }
+        if (pullRequest) pullRequest = { ...pullRequest, headOid: git(remote, 'rev-parse', 'refs/heads/feature') }
         return { exact: pullRequest, nearMatches: [] }
       },
       observePullRequestChecks: async () => {
         checkObservations += 1
-        const failing = scenario.failingChecksFirst === true && checkObservations === 1
+        const headOid = git(remote, 'rev-parse', 'refs/heads/feature')
+        const failing = scenario.repairFailingCheck
+          ? headOid === candidate
+          : scenario.failingChecksFirst === true && checkObservations === 1
+        const bucket = failing ? (scenario.repairFailingCheck ? 'fail' : 'cancel') : 'pass'
         const observation = {
           baseRefOid: base,
-          checks: [{ bucket: failing ? 'fail' : 'pass', conclusion: failing ? 'FAILURE' : 'SUCCESS', kind: 'check-run', name: 'build', status: 'COMPLETED', url: null }],
-          draft: false, headOid: candidate, mergeable: 'MERGEABLE', number: 80, state: pullRequest!.state,
+          checks: [{ bucket, conclusion: failing ? bucket.toUpperCase() : 'SUCCESS', kind: 'check-run', name: 'build', status: 'COMPLETED', url: 'https://github.com/owner/repo/actions/runs/1/job/2' }],
+          draft: false, headOid, mergeable: 'MERGEABLE', number: 80, state: pullRequest!.state,
         }
-        if (!failing) pullRequest = { ...pullRequest!, state: 'MERGED' }
+        if (!failing && (!repairs || headOid === repaired)) pullRequest = { ...pullRequest!, state: 'MERGED' }
         return observation
       },
       createPullRequest: async ({ body, title }: { body: string; title: string }) => {
@@ -117,6 +143,8 @@ async function runScenario(scenario: Scenario) {
           url: 'https://github.com/owner/repo/pull/80',
         }
       },
+      observeReviewBotComments: async () => [{ author: 'greptile-apps', body: 'handle the empty case', id: 11, line: 1, path: 'file.txt', url: 'https://github.com/owner/repo/pull/80#r11' }],
+      readActionsJobLog: async (url: string) => `log for ${url}\nerror: build failed`,
       observeIssueComments: async () => [],
       createIssueComment: async () => {},
       updateIssueComment: async () => {},
@@ -138,7 +166,19 @@ async function runScenario(scenario: Scenario) {
       publicationDestination: destination,
       publicationRunner: runner,
     }
+    const shell = new GitShell({ repo: repoRoot })
+    if (repairs) {
+      Object.assign(shell, {
+        assertFixerChangesAllowed: async () => ({ changed: true, guardrailViolations: [] }),
+        headOf: async () => repaired,
+        applyWorktreeCommits: async () => { git(repo, 'merge', '--ff-only', repaired); return true },
+      })
+    }
     let resumed = false
+    if (scenario.crashAfterRepair) {
+      await assert.rejects(runPipeline(options, orca, shell, ledger), /simulated crash after CI repair/)
+      resumed = true
+    }
     if (scenario.failOncePollingMerge) {
       await assert.rejects(runPipeline(options, orca, new GitShell({ repo: repoRoot }), ledger), /simulated transient poll failure/)
       const receipt = ledger.remoteReceipt('run-ci-rounds', 'pull-request-binding')!
@@ -146,14 +186,15 @@ async function runScenario(scenario: Scenario) {
       assert.equal((parsed.payload ?? parsed).state, 'open')
       resumed = true
     }
-    const result = await runPipeline({ ...options, ...(resumed ? { resumeRunId: 'run-ci-rounds' } : {}) }, orca, new GitShell({ repo: repoRoot }), ledger)
+    const result = await runPipeline({ ...options, ...(resumed ? { resumeRunId: 'run-ci-rounds' } : {}) }, orca, shell, ledger)
     assert.equal(result.verdict, 'passed')
     assert.equal(ledger.runStatus(result.runId), 'passed')
     assert.doesNotThrow(() => ledger!.verifyRetainedCompletionAttestation(result.completionAttestation!))
     const evidence = ledger.listEvidence(result.runId)
     const rounds = (stage: string) => evidence.filter((row) => row.stage_id === stage).map((row) => row.round_index)
     const attested = (stage: string) => result.completionAttestation!.stageEvidence.filter((entry) => entry.stage === stage).map((entry) => entry.round)
-    return { attested, gateWaits, rounds, steps: result.steps }
+    const candidates = (stage: string) => evidence.filter((row) => row.stage_id === stage).map((row) => row.candidate_commit_oid)
+    return { attested, candidate, candidates, gateWaits, launches, ledger, repaired, rounds, runId: result.runId, steps: result.steps }
   } finally {
     ledger?.close()
     if (priorHome === undefined) delete process.env.ORCA_NO_MISTAKES_HOME
@@ -167,6 +208,41 @@ test('ci gate fix re-runs the monitor in a fresh evidence round', async () => {
   assert.equal(outcome.gateWaits, 1)
   assert.deepEqual(outcome.rounds('ci'), [0, 1])
   assert.deepEqual(outcome.attested('ci'), [0, 1])
+})
+
+test('a failed check is repaired, revalidated from review, republished, and monitored to merge', async () => {
+  const outcome = await runScenario({ repairFailingCheck: true })
+  assert.equal(outcome.gateWaits, 0, 'failed checks auto-fix without a decision')
+  const fixers = outcome.launches.filter((launch) => launch.role === 'fixer')
+  assert.deepEqual(fixers.map((launch) => [launch.stage, launch.candidate]), [['ci', outcome.candidate]])
+  assert.match(fixers[0]!.prompt, /<untrusted_ci_logs>[\s\S]*Check "build"[\s\S]*error: build failed/)
+  for (const stage of ['review', 'test', 'document', 'lint']) {
+    assert.deepEqual(outcome.candidates(stage).slice(-1), [outcome.repaired], `${stage} revalidated the repair`)
+  }
+  assert.deepEqual(outcome.candidates('push'), [outcome.candidate, outcome.repaired])
+  assert.deepEqual(outcome.rounds('push'), [0, 1])
+  assert.equal(outcome.candidates('ci').at(-1), outcome.repaired)
+  assert.equal(outcome.candidates('pr').at(-1), outcome.repaired, 'the PR binding was superseded for the repaired head')
+})
+
+test('a run interrupted after its CI repair resumes into revalidation and republication', async () => {
+  const outcome = await runScenario({ crashAfterRepair: true, repairFailingCheck: true })
+  assert.equal(outcome.launches.filter((launch) => launch.role === 'fixer').length, 1, 'the repair is not repeated')
+  assert.deepEqual(outcome.candidates('push'), [outcome.candidate, outcome.repaired])
+  assert.equal(outcome.candidates('pr').at(-1), outcome.repaired)
+  assert.equal(outcome.candidates('ci').at(-1), outcome.repaired)
+})
+
+test('an opted-in review-bot comment is repaired once at the gate and stays dismissed after republication', async () => {
+  const outcome = await runScenario({ reviewBotComment: true })
+  assert.equal(outcome.gateWaits, 1, 'bot comments ask the user; the same comment is not reported again')
+  const fixers = outcome.launches.filter((launch) => launch.role === 'fixer')
+  assert.deepEqual(fixers.map((launch) => launch.stage), ['ci'])
+  assert.match(fixers[0]!.prompt, /ci-review-bot-11/)
+  assert.match(fixers[0]!.prompt, /Repository CI repair instructions \(trusted[\s\S]*Keep repairs minimal\./)
+  assert.doesNotMatch(fixers[0]!.prompt, /untrusted_ci_logs/, 'no check logs are fetched for a comment repair')
+  assert.deepEqual(outcome.candidates('push'), [outcome.candidate, outcome.repaired])
+  assert.equal(outcome.candidates('ci').at(-1), outcome.repaired)
 })
 
 test('frozen eight-stage pr keeps the open round beside the merged round in the attestation', async () => {

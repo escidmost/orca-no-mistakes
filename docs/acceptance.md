@@ -112,6 +112,6 @@ Historical ledger imports, frozen plans, and manifest formats follow the [retain
 
 Use `prune --stranded --repo <checkout>` to reconcile provably dead owned resources. It retains custody on liveness, identity or ownership uncertainty. Ordinary `prune` removes eligible terminal ledger/artifact history but preserves Git recovery refs and refuses to discard undelivered recovery commits. Export evidence before pruning. See [the architecture reference](current-architecture.md#entry-points) for the exact retention rules.
 
-The pipeline reports CI failures and observes matching merge state. It does not establish trusted check-set completeness, non-bypass delivery, delivered-tree integrity, `checks-passed` proof, or target `Passed`. GitHub Enterprise Server and Windows are outside this acceptance contract.
+The pipeline repairs failing checks through the findings loop and republishes the candidate ([ADR-0017](adr/0017-ci-repair-and-candidate-republication.md)), then observes matching merge state. It does not establish trusted check-set completeness, non-bypass delivery, delivered-tree integrity, `checks-passed` proof, or target `Passed`. GitHub Enterprise Server and Windows are outside this acceptance contract.
 
 Crash adoption, parked-gate reattachment, and three-way custody recovery remain unavailable: a hard crash can strand pipeline-created commits, and automatic adoption of an abandoned `in-progress` run is not supported. Recovery refs and conservative stranded cleanup do not remove that limitation.

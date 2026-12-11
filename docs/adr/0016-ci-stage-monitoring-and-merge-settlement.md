@@ -7,9 +7,11 @@ implementation: implemented
 
 # CI Stage Monitoring and Merge Settlement
 
-The merge wait that the `pr` stage carried under ADR-0002 moves into a ninth coordinator-owned `ci` stage. `pr` settles as soon as the managed report is published; `ci` monitors the exact candidate's pull request until it is merged or closed and reports check failures to a human gate. This ports the Go `no-mistakes` CI step without adding auto-fix.
+The merge wait that the `pr` stage carried under ADR-0002 moves into a ninth coordinator-owned `ci` stage. `pr` settles as soon as the managed report is published; `ci` monitors the exact candidate's pull request until it is merged or closed and reports check failures to a human gate. This ports the Go `no-mistakes` CI step without adding auto-fix; [ADR-0017](0017-ci-repair-and-candidate-republication.md) later adds CI repair and republication.
 
 ## Decision
+
+> The bullets below record the original monitoring decision. [ADR-0017](0017-ci-repair-and-candidate-republication.md) supersedes the failed-check finding action, gate options, `fix` semantics, and no-worker restriction; it owns the current repair and republication behavior. The remaining polling and merge-settlement rules continue to apply.
 
 - The core stage plan is `intent, rebase, review, test, document, lint, push, pr, ci`. Stored plans and attestations retain their original meaning under the [compatibility contract](../current-architecture.md#retained-run-compatibility).
 - `pr` publishes the managed report on the exact candidate's pull request, notifies the originating terminal, and settles immediately with an open pull-request binding (`state: 'open'`, title and body hashes, pipeline evidence root). It no longer awaits merge.
@@ -23,4 +25,4 @@ The merge wait that the `pr` stage carried under ADR-0002 moves into a ninth coo
 
 ## Consequences
 
-CI monitoring reaches the origin as a durable gate instead of a stalled `pr` task, and a checks-passed state is logged but never settled as proof. Deferred work includes CI auto-fix with candidate re-publication, transient check reruns (`ci.rerun_transient`), merge-conflict auto-repair, and gate auto-reconciliation while a gate is open. These paths must account for exact-candidate evidence when repairs require another publication; the single-publication attestation model cannot express re-publication without `push` and `pr` rounds greater than zero and receipt supersession. Trusted check-set completeness, guarded merge, and delivered-tree verification remain with ADR-0002 and ADR-0010.
+CI monitoring reaches the origin as a durable gate instead of a stalled `pr` task, and a checks-passed state is logged but never settled as proof. Deferred work includes transient check reruns (`ci.rerun_transient`), merge-conflict auto-repair, and gate auto-reconciliation while a gate is open. CI auto-fix with candidate republication landed in ADR-0017 through `push` and `pr` rounds greater than zero and receipt supersession. Trusted check-set completeness, guarded merge, and delivered-tree verification remain with ADR-0002 and ADR-0010.

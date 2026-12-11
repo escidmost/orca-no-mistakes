@@ -205,6 +205,36 @@ const PullRequestChecksPageSchema = z.object({
   }).nullable()
 })
 
+const ReviewThreadsPageSchema = z.object({
+  node: z.object({
+    reviewThreads: z.object({
+      nodes: z.array(z.object({
+        isResolved: z.boolean(),
+        comments: z.object({
+          nodes: z.array(z.object({
+            author: z.object({ __typename: z.string(), login: z.string() }).nullable(),
+            body: z.string(),
+            databaseId: z.number().int().positive(),
+            line: z.number().int().positive().nullable(),
+            path: z.string().nullable(),
+            url: z.string()
+          }))
+        })
+      })),
+      pageInfo: PageInfoSchema
+    })
+  }).nullable()
+})
+
+export type GithubReviewBotComment = {
+  author: string
+  body: string
+  id: number
+  line: number | null
+  path: string | null
+  url: string
+}
+
 export type GithubBackend = {
   kind: 'gh' | 'gh-axi'
   version: string
@@ -335,6 +365,20 @@ const PULL_REQUEST_CHECKS_QUERY = `query PullRequestChecks($id: ID!, $cursor: St
   }
 }`
 
+const REVIEW_THREADS_QUERY = `query ReviewThreads($id: ID!, $cursor: String) {
+  node(id: $id) {
+    ... on PullRequest {
+      reviewThreads(first: 100, after: $cursor) {
+        nodes {
+          isResolved
+          comments(first: 100) { nodes { databaseId body path line url author { __typename login } } }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`
+
 export class GithubAuthority {
   readonly #env: NodeJS.ProcessEnv
   readonly #maxReadAttempts: number
@@ -398,6 +442,51 @@ export class GithubAuthority {
       token = result.stdout.trim()
     }
     return uploadGithubMedia({ ...input, token })
+  }
+
+  /**
+   * Comments by GitHub App bots (structurally `Bot` actors, such as Greptile)
+   * in unresolved review threads, deduplicated by comment id.
+   */
+  async observeReviewBotComments(pullRequestNodeId: string): Promise<GithubReviewBotComment[]> {
+    NodeIdSchema.parse(pullRequestNodeId)
+    const operation = 'observe-review-bot-comments'
+    const comments = new Map<number, GithubReviewBotComment>()
+    const seen = new Set<string>()
+    let cursor: string | null = null
+    do {
+      const data = await this.#graphqlRead(operation, REVIEW_THREADS_QUERY, { cursor, id: pullRequestNodeId }, ReviewThreadsPageSchema)
+      if (!data.node) throw new GithubAuthorityError('ambiguous', operation, 'pull request is absent or inaccessible')
+      // ponytail: reads the first 100 comments of each thread; page thread comments if bots ever reply that often.
+      for (const thread of data.node.reviewThreads.nodes) {
+        if (thread.isResolved) continue
+        for (const comment of thread.comments.nodes) {
+          if (comment.author?.__typename !== 'Bot') continue
+          comments.set(comment.databaseId, {
+            author: comment.author.login, body: comment.body, id: comment.databaseId,
+            line: comment.line, path: comment.path, url: comment.url
+          })
+        }
+      }
+      cursor = nextCursor(data.node.reviewThreads.pageInfo, seen, operation)
+    } while (cursor)
+    return [...comments.values()]
+  }
+
+  /**
+   * Failed-step log of one GitHub Actions job, read from its check details URL.
+   * Returns null for checks that are not Actions jobs or whose log is unreadable.
+   */
+  async readActionsJobLog(detailsUrl: string): Promise<string | null> {
+    const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(detailsUrl)
+    if (!match) return null
+    // ponytail: the runner buffers the whole log before callers bound it; stream only if job logs outgrow memory.
+    const result = await this.#runner(
+      'gh',
+      ['run', 'view', '--job', match[3]!, '--log-failed', '--repo', `${match[1]}/${match[2]}`],
+      { env: this.#env }
+    )
+    return result.code === 0 ? result.stdout : null
   }
 
   async observeAuthentication(): Promise<GithubAuthenticationObservation> {
