@@ -119,7 +119,7 @@ if (args[0] === 'orchestration' && args[1] === 'run-create') {
   fs.writeFileSync(${JSON.stringify(dispatchedPath)}, '1')
   out({ dispatch: { id: 'dispatch-1', status: 'dispatched' }, injected: true, preamble: 'authenticated' })
 } else if (args[0] === 'orchestration' && args[1] === 'check' && args.includes('--wait')) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000)
   out({ connectionLost: true })
 } else {
   out({ ok: true })
