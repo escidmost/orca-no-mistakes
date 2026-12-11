@@ -105,8 +105,8 @@ The `ci` stage's upgrade of the open pull-request binding to `state: 'merged'` a
 _Avoid_: PR merged, merge SHA recorded, delivered tree
 
 **CI monitoring**:
-The `ci` stage's polling of the exact candidate's pull-request state, mergeability, and check rollup until the pull request is merged or closed. It reports failures to a `fix`/`stop` gate and never repairs or re-publishes the candidate.
-_Avoid_: CI proof, check completeness, auto-fix
+The `ci` stage's polling of the exact candidate's pull-request state, mergeability, and check rollup until the pull request is merged or closed. Failures go through the findings loop, with repair and candidate republication defined by [ADR-0017](docs/adr/0017-ci-repair-and-candidate-republication.md). The CI gate offers `approve`/`fix`/`stop`.
+_Avoid_: CI proof, check completeness, merge
 
 **Required policy**:
 A validation or delivery rule that must be satisfied for Passed to be available.

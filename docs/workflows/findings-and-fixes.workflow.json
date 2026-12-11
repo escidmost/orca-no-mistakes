@@ -27,6 +27,6 @@
   "cards": [
     { "dot": "amber", "title": "Automatic repair eligibility", "items": ["Only auto-fix findings, enabled mode, and rounds remaining.", "Stage policy must allow it; Review requires explicit opt-in.", "Otherwise the finding gate waits without a deadline."] },
     { "dot": "cyan", "title": "Human choices", "items": ["fix repairs; approve / skip retain audited dispositions.", "Targeting IDs approves other findings for this candidate.", "stop cancels the run and preserves recovery work."] },
-    { "dot": "rose", "title": "Repair boundaries", "items": ["A changed candidate invalidates candidate-bound approvals.", "No-change repairs and strict-policy rejections need decisions.", "CI fix only resumes monitoring after external action."] }
+    { "dot": "rose", "title": "Repair boundaries", "items": ["A changed candidate invalidates candidate-bound approvals.", "No-change repairs and strict-policy rejections need decisions.", "CI fix repairs selected failed checks or bot comments; otherwise it resumes monitoring."] }
   ]
 }

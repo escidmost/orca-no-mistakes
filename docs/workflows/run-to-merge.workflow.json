@@ -31,6 +31,6 @@
   "cards": [
     { "dot": "cyan", "title": "Start", "items": ["Initialize once; submit a clean feature commit and intent.", "run and local-gate admission use the same isolated pipeline."] },
     { "dot": "amber", "title": "Validate", "items": ["Trusted-base command gates can extend the local stages.", "Candidate changes require fresh commit-bound evidence."] },
-    { "dot": "emerald", "title": "Complete", "items": ["The operator handles CI repairs and merge externally.", "Matching merge leads to custody return and attestation."] }
+    { "dot": "emerald", "title": "Complete", "items": ["CI repairs failed checks and republishes candidates; merge is external.", "Matching merge leads to custody return and attestation."] }
   ]
 }
