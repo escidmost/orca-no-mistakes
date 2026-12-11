@@ -13,10 +13,9 @@ Publishing the fixture from any other head branch skips the `exact-total` job,
 so the intended failure and repair gate never appear. Publish from that exact
 branch name; do not relax the workflow restriction to work around it.
 
-The fixture supplies no repair capability. This package's `ci` gate `fix`
-resolution merely resumes monitoring after external
-action (see the repository-root `README.md` and `docs/current-architecture.md`),
-so the drill requires an external runner: `.orca/workspaces/onm-100-integrate-ci-review-feedback-and-guarded/bin/orca-no-mistakes`
+The fixture supplies no repair capability. At the time of ONM-100, this package's
+`ci` gate `fix` resolution only resumed monitoring after external action,
+so the drill used a pinned external runner: `.orca/workspaces/onm-100-integrate-ci-review-feedback-and-guarded/bin/orca-no-mistakes`
 at revision `0f280639e5135265c8f436f5759e4a613af35aa9`, launched with `--repo`
 pointing at this fixture checkout.
 
