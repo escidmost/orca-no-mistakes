@@ -279,6 +279,9 @@ type WorkerReportFailure = (worker: WorkerResult, error: Error) => Promise<void>
 export interface OrcaOperations {
   preflight?(): Promise<void>;
   createRun(objective: string): Promise<string>;
+  /** Pipeline run whose artifacts directory holds worker prompts and reports.
+   *  A resumed run keeps its original ID while Orca issues a new orchestration run. */
+  bindArtifactsRun?(runId: string): void;
   workerName?(name: string): string;
   createTask(
     spec: string,
@@ -2233,6 +2236,7 @@ export async function runPipeline(
     if (!runId.trim() || !isWithin(artifactsBase, artifactsDir)) {
       throw new Error("Orca returned an unsafe Run ID");
     }
+    orca.bindArtifactsRun?.(runId);
     Object.assign(abortReap, { orchestrationRunId, runId });
     await refreshGateMarker();
     await mkdir(artifactsBase, { recursive: true });
@@ -7767,6 +7771,7 @@ export class CliOrca implements OrcaOperations {
   readonly #workerBranches = new Map<string, string>();
   readonly #completedTasks = new Set<string>();
   #runId?: string;
+  #artifactsRunId?: string;
 
   constructor(options: CliOrcaOptions) {
     this.#command = resolveOrcaCommand(options.command);
@@ -7793,6 +7798,10 @@ export class CliOrca implements OrcaOperations {
     ]);
     this.#runId = result.run.id;
     return result.run.id;
+  }
+
+  bindArtifactsRun(runId: string): void {
+    this.#artifactsRunId = runId;
   }
 
   workerName(name: string): string {
@@ -8802,7 +8811,7 @@ export class CliOrca implements OrcaOperations {
   }
 
   async #writeWorkerPrompt(prompt: string): Promise<string> {
-    const promptDir = path.join(artifactsRoot(), this.#runId ?? "unbound");
+    const promptDir = path.join(artifactsRoot(), this.#artifactsRunId ?? this.#runId ?? "unbound");
     await mkdir(promptDir, { recursive: true });
     const promptPath = path.join(promptDir, `prompt-${randomUUID()}.txt`);
     await writeFile(promptPath, prompt, { mode: 0o600 });
@@ -10368,8 +10377,9 @@ export class CliOrca implements OrcaOperations {
           };
         }
         const artifactsBase = artifactsRoot();
-        const artifactsRunRoot = this.#runId
-          ? path.resolve(artifactsBase, this.#runId)
+        const artifactsRunId = this.#artifactsRunId ?? this.#runId;
+        const artifactsRunRoot = artifactsRunId
+          ? path.resolve(artifactsBase, artifactsRunId)
           : undefined;
         if (
           !artifactsRunRoot ||
