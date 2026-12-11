@@ -11,6 +11,8 @@ The merge wait that the `pr` stage carried under ADR-0002 moves into a ninth coo
 
 ## Decision
 
+> The bullets below record the original monitoring decision. [ADR-0017](0017-ci-repair-and-candidate-republication.md) supersedes the failed-check finding action, gate options, `fix` semantics, and no-worker restriction; it owns the current repair and republication behavior. The remaining polling and merge-settlement rules continue to apply.
+
 - The core stage plan is `intent, rebase, review, test, document, lint, push, pr, ci`. Stored plans and attestations retain their original meaning under the [compatibility contract](../current-architecture.md#retained-run-compatibility).
 - `pr` publishes the managed report on the exact candidate's pull request, notifies the originating terminal, and settles immediately with an open pull-request binding (`state: 'open'`, title and body hashes, pipeline evidence root). It no longer awaits merge.
 - `ci` runs no worker agent. Each poll observes the exact pull request by route and candidate head, fails closed with `pull-request facts changed while monitoring CI` if title, body, head, or draft state drift from the `pr` receipt, then reads state, mergeability, base tip, and the head commit's check rollup bucketed as pass, fail, pending, cancel, or skip.
